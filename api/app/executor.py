@@ -10,6 +10,7 @@ logs.sandbox_results. Each result records the revision and the question, e.g.
 import asyncio
 import datetime
 import re
+import types
 
 import httpx
 from psycopg.rows import *
@@ -17,6 +18,7 @@ from psycopg.rows import *
 from app.config import *
 from app.db import *
 from app.logs import *
+from app.models import *
 
 __all__ = ["RUN_COMMAND", "start_execution", "execution_state"]
 
@@ -46,9 +48,28 @@ async def _execute(run_id, code: str, revision: int, question: str | None) -> No
         result = {"exit_code": None, "stdout": "", "stderr": f"Could not run in the sandbox: {exc!r}",
                   "duration_ms": None}
         await log_error("executor", exc)
+    trace = result.get("trace")
     await log_sandbox_result(command=_command(revision, question), exit_code=result["exit_code"],
-                             stdout=result["stdout"], stderr=result["stderr"], duration_ms=result["duration_ms"])
+                             stdout=result["stdout"], stderr=result["stderr"], duration_ms=result["duration_ms"],
+                             trace=trace, cost_usd=trace_cost(trace))
     _running.pop(str(run_id), None)
+
+
+def trace_cost(trace) -> float | None:
+    """Estimated cost of a run, from the token usage on each model response in its trace."""
+    if not trace:
+        return None
+    total, priced = 0.0, False
+    for message in trace:
+        if message.get("kind") != "response":
+            continue
+        usage = message.get("usage") or {}
+        cost = estimate_cost(message.get("model_name") or settings.agent_model, types.SimpleNamespace(
+            input_tokens=usage.get("input_tokens") or 0, output_tokens=usage.get("output_tokens") or 0,
+            cache_read_tokens=usage.get("cache_read_tokens") or 0))
+        if cost is not None:
+            total, priced = total + cost, True
+    return round(total, 6) if priced else None
 
 
 def start_execution(run_id, code: str, revision: int, question: str | None = None) -> bool:
@@ -70,7 +91,8 @@ async def execution_state(run_id) -> dict | None:
     async with pool.connection() as conn:
         cursor = conn.cursor(row_factory=dict_row)
         await cursor.execute(
-            """SELECT command, created_at, exit_code, stdout, stderr, duration_ms FROM logs.sandbox_results
+            """SELECT command, created_at, exit_code, stdout, stderr, duration_ms, trace,
+                      cost_usd::float8 AS cost_usd FROM logs.sandbox_results
                WHERE run_id = %s AND (command LIKE %s OR command LIKE %s) ORDER BY id DESC LIMIT 1""",
             (run_id, f"{RUN_COMMAND}%", f"{ASK_COMMAND} (%"))
         row = await cursor.fetchone()

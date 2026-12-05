@@ -88,6 +88,8 @@ async def run_payload(run_id) -> dict | None:
         **await build_state(run_id),
         "execution": await execution_state(run_id),
         "cost_usd": run["cost_usd"],
+        "build_cost_usd": run["build_cost_usd"],
+        "run_cost_usd": run["run_cost_usd"],
         "thinking": run["thinking"],
         "steps": run["steps"],
         "timeline": run["timeline"],

@@ -143,12 +143,15 @@ async def log_tool_call(*, agent: str, tool: str, args=None, result=None, latenc
     )
 
 
-async def log_sandbox_result(*, command: str, exit_code, stdout: str, stderr: str, duration_ms) -> None:
+async def log_sandbox_result(*, command: str, exit_code, stdout: str, stderr: str, duration_ms,
+                             trace=None, cost_usd=None) -> None:
     await _write(
-        """INSERT INTO logs.sandbox_results (run_id, command, exit_code, stdout, stderr, duration_ms)
-           VALUES (%(run_id)s, %(command)s, %(exit_code)s, %(stdout)s, %(stderr)s, %(duration_ms)s)""",
+        """INSERT INTO logs.sandbox_results (run_id, command, exit_code, stdout, stderr, duration_ms, trace, cost_usd)
+           VALUES (%(run_id)s, %(command)s, %(exit_code)s, %(stdout)s, %(stderr)s, %(duration_ms)s,
+                   %(trace)s, %(cost_usd)s)""",
         {"run_id": current_run_id.get(), "command": command, "exit_code": exit_code,
-         "stdout": stdout, "stderr": stderr, "duration_ms": duration_ms},
+         "stdout": stdout, "stderr": stderr, "duration_ms": duration_ms,
+         "trace": _json(trace), "cost_usd": cost_usd},
     )
 
 
@@ -191,8 +194,13 @@ async def get_run(run_id) -> dict | None:
                       cost_usd::float8 AS cost_usd, thinking, left(response_text, 600) AS said, error
                FROM logs.model_calls WHERE run_id = %s ORDER BY id""", (run_id,)
         )).fetchall()
-    total = sum(t["cost_usd"] or 0 for t in thinking)
-    return {**run, "timeline": timeline, "steps": steps, "thinking": thinking, "cost_usd": round(total, 4)}
+        run_cost = (await (await cursor.execute(
+            "SELECT coalesce(sum(cost_usd), 0)::float8 AS c FROM logs.sandbox_results WHERE run_id = %s", (run_id,)
+        )).fetchone())["c"]
+    build_cost = sum(t["cost_usd"] or 0 for t in thinking)
+    return {**run, "timeline": timeline, "steps": steps, "thinking": thinking,
+            "build_cost_usd": round(build_cost, 4), "run_cost_usd": round(run_cost, 4),
+            "cost_usd": round(build_cost + run_cost, 4)}
 
 
 async def run_ids_with_status(status: str) -> list:

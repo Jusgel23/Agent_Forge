@@ -38,8 +38,9 @@ egress/                   allowlist proxy (tinyproxy): the sandbox's only way ou
 db/init/01_schema.sql     pgvector + the "logs" schema (runs once, on first start)
 db/init/02_docs.sql       docs.chunks: doc text + embeddings
 db/init/03_langgraph.sql  schema for LangGraph's saved workflow state
-db/init/04_embed_model.sql, 05_thinking_cost.sql  later schema additions
-sandbox/                  checker container: server.py (HTTP) + check.py (syntax, names, import, structure)
+db/init/04_embed_model.sql, 05_thinking_cost.sql, 06_run_trace.sql  later schema additions
+sandbox/                  checker container: server.py (HTTP), check.py (syntax, names, import, structure),
+                          trace_run.py (runs main() or asks a question, records the run trace)
 mcp/                      MCP server (server.py): Agent Forge as tools for Claude Code / Claude Desktop
 ui/                       React (Vite) app, built to static files and served by nginx (nginx.conf
                           forwards /api/* to the api). src/: App, RunView (live build), LogsView, NewBuild
@@ -88,7 +89,10 @@ Then open **http://localhost:3000**:
    Specific instructions work best ("in get_weather, also return X").
 4. **Try it** runs the agent for real in the sandbox: leave the box empty to run its `main()`, or
    type a question (try edge cases: "a city that doesn't exist") to ask the agent that instead.
-   If it crashes, **Use as feedback** turns the error into feedback for the next revision.
+   Each run records a **run trace**: the question, Claude's thinking (when it reasons), every tool
+   call with its arguments and result, retries, the final answer, and tokens/cost per model call.
+   It's kept even if the run crashes. If it crashes, **Use as feedback** turns the error into
+   feedback for the next revision.
 5. **Thinking** shows Claude's summarized reasoning for every model call (planner, coder,
    specialists), with time, tokens and estimated cost. The header shows the build's total cost so far.
 6. **Download .zip** (on the Code panel) exports `agent.py`, `requirements.txt` and a README, ready
@@ -159,7 +163,8 @@ SELECT agent, model, latency_ms, input_tokens, output_tokens, cost_usd, thinking
 SELECT sum(cost_usd) FROM logs.model_calls WHERE created_at > now() - interval '1 day';   -- spend today (est.)
 SELECT tool, args, result FROM logs.tool_calls WHERE run_id = '<id>';      -- what docs it retrieved
 SELECT node, status, started_at, finished_at FROM logs.graph_steps WHERE run_id = '<id>' ORDER BY id;
-SELECT exit_code, stderr FROM logs.sandbox_results WHERE run_id = '<id>';   -- sandbox checks
+SELECT command, exit_code, cost_usd, stderr FROM logs.sandbox_results WHERE run_id = '<id>';   -- checks and runs
+SELECT jsonb_array_length(trace) FROM logs.sandbox_results WHERE trace IS NOT NULL;       -- run traces
 SELECT feedback, approved FROM logs.feedback WHERE run_id = '<id>';
 SELECT * FROM logs.errors ORDER BY created_at DESC LIMIT 5;
 SELECT source, count(*) FROM docs.chunks GROUP BY source;                   -- what's ingested

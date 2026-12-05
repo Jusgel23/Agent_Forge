@@ -82,12 +82,13 @@ def run_agent(code: str, agent_model: str, api_key: str, question: str | None = 
     }
     with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         code_path = os.path.join(folder, "agent.py")
+        trace_path = os.path.join(folder, "trace.json")
         with open(code_path, "w", encoding="utf-8") as f:
             f.write(code)
         started = time.perf_counter()
         try:
-            command = ([sys.executable, "-I", "/app/ask.py", code_path, question] if question
-                       else [sys.executable, "-I", code_path])
+            # trace_run.py runs main() (or asks the question) and records every message of the run
+            command = [sys.executable, "-I", "/app/trace_run.py", code_path, trace_path] + ([question] if question else [])
             proc = subprocess.run(command, capture_output=True, text=True,
                                   timeout=RUN_TIMEOUT_S, cwd=folder, env=env)
             exit_code, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
@@ -95,8 +96,13 @@ def run_agent(code: str, agent_model: str, api_key: str, question: str | None = 
             exit_code = None
             stdout = (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             stderr = f"Run timed out after {RUN_TIMEOUT_S}s."
+        try:
+            with open(trace_path, encoding="utf-8") as f:
+                trace = json.load(f)
+        except (OSError, ValueError):
+            trace = None   # e.g. it crashed while importing, before the agent ran
     return {"ok": exit_code == 0, "exit_code": exit_code, "stdout": stdout[-20000:], "stderr": stderr[-20000:],
-            "duration_ms": int((time.perf_counter() - started) * 1000)}
+            "trace": trace, "duration_ms": int((time.perf_counter() - started) * 1000)}
 
 
 class Handler(BaseHTTPRequestHandler):

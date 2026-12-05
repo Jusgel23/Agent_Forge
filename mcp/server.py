@@ -64,10 +64,32 @@ def _summary(run: dict) -> dict:
         "last_run": {"state": execution.get("state"), "revision": execution.get("revision"),
                      "question": execution.get("question"),
                      "exit_code": execution.get("exit_code"), "output": execution.get("stdout"),
-                     "errors": (execution.get("stderr") or "")[-3000:] or None} if execution else None,
+                     "errors": (execution.get("stderr") or "")[-3000:] or None,
+                     "cost_usd_estimate": execution.get("cost_usd"),
+                     "trace": _trace_steps(execution.get("trace"))} if execution else None,
         "next": _next_hint(run),
         "ui": f"http://localhost:3000 (open the build '{(run.get('description') or '')[:40]}')",
     }
+
+
+def _trace_steps(trace: list | None, limit: int = 400) -> list[dict] | None:
+    """A condensed run trace: thinking, tool calls with arguments, tool results, retries."""
+    if not trace:
+        return None
+    clip = lambda v: (v if isinstance(v, str) else repr(v))[:limit]
+    steps = []
+    for message in trace:
+        for part in message.get("parts", []):
+            kind = part.get("part_kind")
+            if kind == "thinking" and part.get("content"):
+                steps.append({"thinking": clip(part["content"])})
+            elif kind == "tool-call":
+                steps.append({"tool_call": part.get("tool_name"), "args": part.get("args")})
+            elif kind == "tool-return":
+                steps.append({"tool_result": part.get("tool_name"), "content": clip(part.get("content"))})
+            elif kind == "retry-prompt":
+                steps.append({"retry": part.get("tool_name"), "reason": clip(part.get("content"))})
+    return steps
 
 
 def _next_hint(run: dict) -> str:

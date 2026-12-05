@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api.js";
 import { CopyButton, StatusBadge, duration, useTick } from "./shared.jsx";
 import ThinkingPanel from "./Thinking.jsx";
+import RunTrace from "./RunTrace.jsx";
 
 const STEP_LABELS = {
   reasoner: "Planning",
@@ -46,7 +47,8 @@ export default function RunView({ runId, onChange }) {
           <StatusBadge status={run.status} />
           <span className="muted small">revision {run.revision} · started {new Date(run.started_at).toLocaleString()}</span>
           {run.cost_usd > 0 && (
-            <span className="muted small" title="Estimated from token counts × list price. Runs of the built agent (Try it) are not included.">
+            <span className="muted small"
+                  title={`Estimated from token counts × list price. Building: $${(run.build_cost_usd ?? 0).toFixed(4)}, Try it runs: $${(run.run_cost_usd ?? 0).toFixed(4)}`}>
               · ≈ ${run.cost_usd.toFixed(run.cost_usd < 0.1 ? 3 : 2)} so far
             </span>
           )}
@@ -264,6 +266,7 @@ function RunPanel({ runId, execution, buildBusy, currentRevision, onUseAsFeedbac
             <span className="muted"> · {new Date(execution.created_at).toLocaleTimeString()}</span>
           </p>
           {execution.stdout && (<><div className="muted small">Output</div><pre className="log-pre">{execution.stdout}</pre></>)}
+          <RunTrace trace={execution.trace} costUsd={execution.cost_usd} />
           {execution.stderr && (<><div className="muted small">Errors</div><pre className="log-pre error-text">{execution.stderr}</pre></>)}
           {crashed && onUseAsFeedback && execution.stderr && (
             <button className="small-btn" onClick={() => onUseAsFeedback(crashFeedback(execution.stderr))}>

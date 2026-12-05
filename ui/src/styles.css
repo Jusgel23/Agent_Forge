@@ -105,3 +105,14 @@ input.question { flex: 1; min-width: 240px; font: inherit; padding: 0.45rem 0.6r
 .thought-agent { font-weight: 600; font-size: 0.88rem; }
 .thought-text { white-space: pre-wrap; font-size: 0.85rem; line-height: 1.45; background: #f8f7fe; border: 1px solid #e5dbff; border-radius: 6px; padding: 0.6rem 0.75rem; margin-top: 0.4rem; }
 .said { margin-top: 0.4rem; }
+
+.trace { margin: 0.6rem 0; border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.7rem; background: #fcfcfd; }
+.trace > summary { cursor: pointer; }
+.trace-steps { list-style: none; margin: 0.5rem 0 0; padding: 0 0 0 0.9rem; border-left: 2px solid var(--border); }
+.trace-step { margin: 0 0 0.6rem; }
+.trace-head { margin-bottom: 0.15rem; }
+.trace-tool { margin-left: 0.35rem; background: #edf2ff; color: #364fc7; padding: 0.05rem 0.35rem; border-radius: 4px; font-size: 0.78rem; }
+.trace-text { white-space: pre-wrap; font-size: 0.85rem; line-height: 1.45; }
+.trace-prompt .trace-text { font-style: italic; }
+.trace-retry .trace-text { color: var(--warn); }
+.trace-usage { margin: -0.3rem 0 0.6rem; }
