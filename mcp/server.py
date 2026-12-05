@@ -57,6 +57,7 @@ def _summary(run: dict) -> dict:
         "revision": run.get("revision"),
         "description": run.get("description"),
         "plan": run.get("scope"),
+        "known_resources_used": [{"kind": m.get("kind"), "name": m.get("name")} for m in (run.get("known_matches") or [])],
         "code": run.get("code"),
         "sandbox_check": {"passed": sandbox.get("ok"), "stage": sandbox.get("stage"),
                           "errors": sandbox.get("errors")} if sandbox else None,

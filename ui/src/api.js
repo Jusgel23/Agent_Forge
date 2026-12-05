@@ -26,6 +26,9 @@ export const api = {
   retryRun: (runId) => request(`/runs/${runId}/retry`, { method: "POST" }),
   runLogs: (runId) => request(`/runs/${runId}/logs`),
   egressSites: () => request("/egress/sites"),
+  knowledge: () => request("/knowledge"),
+  knowledgeSearch: (q) => request(`/knowledge/search?q=${encodeURIComponent(q)}`),
+  knowledgeRebuild: () => request("/knowledge/rebuild", { method: "POST" }),
   removeSite: (host) => request(`/egress/sites/${encodeURIComponent(host)}`, { method: "DELETE" }),
   modelCall: (id) => request(`/model_calls/${id}`),
   // Live updates: calls onUpdate(run) every time the run changes. Returns a function to stop.

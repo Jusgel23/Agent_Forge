@@ -1,0 +1,139 @@
+// Knowledge graph views: what a build matched before planning, and the whole graph
+// (capabilities -> endpoints -> sites, and the approved agents that proved them).
+
+import { useEffect, useState } from "react";
+import { api } from "./api.js";
+
+// On a build: what the knowledge graph matched before the planner started
+export function KnowledgeMatches({ matches, onOpenBuild }) {
+  if (matches == null) return null;   // builds from before the graph existed
+  return (
+    <details className="panel knowledge" open={matches.length > 0}>
+      <summary>
+        <h3>What we already knew</h3>
+        <span className="muted small">
+          {" "}· {matches.length ? `${matches.length} match${matches.length === 1 ? "" : "es"} handed to the planner and coder` : "nothing matched yet"}
+        </span>
+      </summary>
+      {matches.length === 0 && (
+        <p className="muted small">
+          The knowledge graph had nothing relevant. When this build is approved after a successful run,
+          what it uses gets added.
+        </p>
+      )}
+      {matches.map((m, i) => <Match key={i} m={m} onOpenBuild={onOpenBuild} />)}
+    </details>
+  );
+}
+
+function Match({ m, onOpenBuild }) {
+  return (
+    <div className="kg-match">
+      <div className="small">
+        <span className="kg-kind">{m.kind}</span> <strong>{m.name}</strong>
+        <span className="muted"> · match {Math.round(m.score * 100)}%</span>
+      </div>
+      {m.description && <div className="small muted">{m.description}</div>}
+      {m.endpoints?.map((e) => (
+        <div key={e.endpoint} className="small kg-endpoint">
+          <code>{e.endpoint}</code> {e.purpose}
+        </div>
+      ))}
+      {m.agents?.length > 0 && (
+        <div className="small muted">
+          Proven by:{" "}
+          {m.agents.map((a, i) => (
+            <span key={a.run_id}>
+              {i > 0 && ", "}
+              {onOpenBuild ? <button className="link inline" onClick={() => onOpenBuild(a.run_id)}>{a.description}</button> : a.description}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// On the Sites page: the whole graph, a search box, and a rebuild button
+export function KnowledgeSection({ onOpenBuild }) {
+  const [graph, setGraph] = useState(null);
+  const [query, setQuery] = useState("");
+  const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  const load = () => api.knowledge().then(setGraph).catch((e) => setError(e.message));
+  useEffect(() => { load(); }, []);
+
+  const search = async () => {
+    setError(null);
+    try {
+      setResult(await api.knowledgeSearch(query));
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+  const rebuild = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.knowledgeRebuild();
+      await load();
+    } catch (e) {
+      setError(e.message);
+    }
+    setBusy(false);
+  };
+
+  return (
+    <div className="panel knowledge">
+      <div className="panel-head">
+        <h3>Knowledge graph</h3>
+        <button className="small-btn" disabled={busy} onClick={rebuild}
+                title="Re-learn from every approved build whose current revision ran successfully">
+          {busy ? "Learning…" : "Rebuild from approved builds"}
+        </button>
+      </div>
+      <p className="muted small">
+        What approved, validated agents taught Agent Forge. Every new build checks this first and hands
+        any matches to the planner and coder.
+        {graph && ` ${graph.counts.capability} capabilities · ${graph.counts.endpoint} endpoints · ${graph.counts.site} sites · ${graph.counts.agent} agents.`}
+      </p>
+
+      <div className="row">
+        <input className="question" value={query} onChange={(e) => setQuery(e.target.value)}
+               onKeyDown={(e) => e.key === "Enter" && query.trim() && search()}
+               placeholder="Try a request, e.g. “who scored for the Oilers last night”" />
+        <button className="primary" disabled={!query.trim()} onClick={search}>Check</button>
+      </div>
+      {result && (
+        result.matches.length
+          ? result.matches.map((m, i) => <Match key={i} m={m} onOpenBuild={onOpenBuild} />)
+          : <p className="muted small">No match. A build for this would start from scratch.</p>
+      )}
+      {error && <p className="error">{error}</p>}
+
+      {graph?.capabilities.map((c) => (
+        <div key={c.name} className="kg-capability">
+          <div><strong>{c.name}</strong> <span className="muted small">{c.description}</span></div>
+          {c.endpoints.map((e) => (
+            <div key={e.endpoint} className="small kg-endpoint">
+              <code>{e.endpoint}</code> {e.purpose}
+            </div>
+          ))}
+          {c.agents.length > 0 && (
+            <div className="small muted">
+              Proven by:{" "}
+              {c.agents.map((a, i) => (
+                <span key={a.run_id}>
+                  {i > 0 && ", "}
+                  <button className="link inline" onClick={() => onOpenBuild(a.run_id)}>{a.description}</button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}

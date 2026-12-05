@@ -13,6 +13,8 @@
   POST /runs/{id}/retry      re-run a failed build from the step that failed
   GET  /egress/sites         default sites + the egress registry (sites validated by approved agents)
   DELETE /egress/sites/{h}   remove a site from the registry
+  GET  /knowledge            the knowledge graph; /knowledge/search?q=... runs the lookup a new build does
+  POST /knowledge/rebuild    teach the graph from all approved, validated builds
   GET  /health               liveness check
 
 Run statuses: running -> awaiting_feedback -> running -> ... -> approved (or failed).
@@ -36,6 +38,7 @@ from app.executor import *
 from app.export import *
 from app.logs import *
 from app.registry import *
+from app.knowledge import *
 from app.workflow import *
 
 
@@ -222,8 +225,41 @@ async def egress_lookup(token: str):
 
 @app.get("/egress/sites")
 async def egress_sites():
-    """The default sites and the egress registry (including removed sites)."""
-    return {"defaults": allowed_sites(), "registry": await list_sites()}
+    """The default sites and the egress registry (including removed sites), with what the
+    knowledge graph knows about each site."""
+    known = {site["host"]: site["description"] for site in (await kg_overview())["sites"]}
+    registry = [{**site, "about": known.get(site["host"])} for site in await list_sites()]
+    return {"defaults": allowed_sites(), "registry": registry}
+
+
+@app.get("/knowledge")
+async def knowledge():
+    """The knowledge graph: capabilities with their endpoints, sites and the agents that proved them."""
+    return await kg_overview()
+
+
+@app.get("/knowledge/search")
+async def knowledge_search(q: str):
+    """What a new build asking for `q` would be told (the same lookup the workflow does)."""
+    matches = await kg_lookup(q)
+    return {"matches": matches, "as_given_to_the_agents": known_resources_text(matches)}
+
+
+@app.post("/knowledge/rebuild")
+async def knowledge_rebuild():
+    """Teach the graph from every approved build whose current revision ran successfully.
+    Safe to repeat (nodes and edges are upserted). One short Claude call per build."""
+    learned, skipped = [], []
+    for run in await list_runs(limit=500):
+        if run["status"] != "approved":
+            continue
+        state = await build_state(run["run_id"])
+        if not state.get("code") or not await revision_ran_ok(run["run_id"], state.get("revision", 0)):
+            skipped.append(run["description"][:60])
+            continue
+        result = await record_agent(run["run_id"], run["description"], state["code"])
+        learned.append({"build": run["description"][:60], **result})
+    return {"learned": learned, "skipped_not_validated": skipped}
 
 
 @app.delete("/egress/sites/{host}")

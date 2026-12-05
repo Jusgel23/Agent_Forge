@@ -120,3 +120,11 @@ button.nav-link.active { background: #e7ecfd; border-color: #c5d0fa; }
 .trace-prompt .trace-text { font-style: italic; }
 .trace-retry .trace-text { color: var(--warn); }
 .trace-usage { margin: -0.3rem 0 0.6rem; }
+
+.knowledge { border-left: 4px solid #0ca678; }
+.knowledge > summary { cursor: pointer; }
+.kg-match, .kg-capability { border-top: 1px dashed var(--border); padding: 0.5rem 0; }
+.kg-kind { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; background: #e6fcf5; color: #087f5b; padding: 0.05rem 0.4rem; border-radius: 4px; }
+.kg-endpoint { margin: 0.2rem 0 0.2rem 0.8rem; }
+.kg-endpoint code { background: #f1f3f5; padding: 0.05rem 0.3rem; border-radius: 4px; font-size: 0.78rem; }
+button.link.inline { display: inline; padding: 0; }

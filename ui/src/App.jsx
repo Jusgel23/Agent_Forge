@@ -52,7 +52,7 @@ export default function App() {
               <button className={tab === "logs" ? "active" : ""} onClick={() => setTab("logs")}>Logs</button>
             </nav>
             {tab === "build"
-              ? <RunView key={selected} runId={selected} onChange={refreshRuns} />
+              ? <RunView key={selected} runId={selected} onChange={refreshRuns} onOpenBuild={open} />
               : <LogsView key={selected} runId={selected} />}
           </>
         )}

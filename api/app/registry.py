@@ -15,7 +15,7 @@ from app.db import *
 from app.logs import *
 
 __all__ = ["refresh_registry", "registered_sites", "registered_hosts", "promote_sites",
-           "remove_site", "list_sites", "sites_from_run"]
+           "remove_site", "list_sites", "sites_from_run", "revision_ran_ok"]
 
 _cache: list[dict] = []   # active registry rows: host, description, source_run_id, added_at
 
@@ -38,19 +38,23 @@ def registered_hosts() -> list[str]:
     return [r["host"] for r in _cache]
 
 
+async def revision_ran_ok(run_id, revision: int) -> bool:
+    """Did this revision of the build run successfully at least once (Run or Ask, exit 0)?"""
+    async with pool.connection() as conn:
+        cursor = await conn.execute(
+            """SELECT 1 FROM logs.sandbox_results
+               WHERE run_id = %s AND exit_code = 0 AND command LIKE %s LIMIT 1""",
+            (run_id, f"%(revision {revision})%"))
+        return await cursor.fetchone() is not None
+
+
 async def promote_sites(run_id, code: str, revision: int, description: str) -> dict:
     """Called when a build is approved. Registers the hosts in its code if this revision ran
     successfully. Returns what happened, for the logs and the UI."""
     hosts = [h for h in hosts_in_code(code) if not is_default_site(h)]   # defaults need no registering
     if not hosts:
         return {"added": [], "reason": "the code uses no sites beyond the defaults"}
-    async with pool.connection() as conn:
-        cursor = await conn.execute(
-            """SELECT 1 FROM logs.sandbox_results
-               WHERE run_id = %s AND exit_code = 0 AND command LIKE %s LIMIT 1""",
-            (run_id, f"%(revision {revision})%"))
-        ran_ok = await cursor.fetchone() is not None
-    if not ran_ok:
+    if not await revision_ran_ok(run_id, revision):
         return {"added": [], "reason": f"revision {revision} was never run successfully, so its sites "
                                        "weren't validated. Run it, then approve again."}
     added = []

@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api.js";
 import { timeAgo } from "./shared.jsx";
+import { KnowledgeSection } from "./Knowledge.jsx";
 
 export default function SitesView({ onOpenBuild }) {
   const [data, setData] = useState(null);
@@ -47,7 +48,7 @@ export default function SitesView({ onOpenBuild }) {
             <tbody>
               {active.map((s) => (
                 <tr key={s.host}>
-                  <td><code>{s.host}</code></td>
+                  <td><code>{s.host}</code>{s.about && <div className="muted small">{s.about}</div>}</td>
                   <td>
                     {s.source_run_id
                       ? <button className="link" onClick={() => onOpenBuild(s.source_run_id)}>{s.description || s.source_run_id}</button>
@@ -61,6 +62,8 @@ export default function SitesView({ onOpenBuild }) {
           </table>
         )}
       </div>
+
+      <KnowledgeSection onOpenBuild={onOpenBuild} />
 
       <div className="panel">
         <h3>Default sites <span className="muted small">({data.defaults.length})</span></h3>

@@ -6,8 +6,10 @@ import { api } from "./api.js";
 import { CopyButton, StatusBadge, duration, useTick } from "./shared.jsx";
 import ThinkingPanel from "./Thinking.jsx";
 import RunTrace from "./RunTrace.jsx";
+import { KnowledgeMatches } from "./Knowledge.jsx";
 
 const STEP_LABELS = {
+  lookup: "Checking what we know",
   reasoner: "Planning",
   retrieve: "Reading the docs",
   coder: "Writing code",
@@ -20,7 +22,7 @@ const STEP_LABELS = {
   merge: "Merging changes",
 };
 
-export default function RunView({ runId, onChange }) {
+export default function RunView({ runId, onChange, onOpenBuild }) {
   const [run, setRun] = useState(null);
   const [draft, setDraft] = useState("");   // feedback text; RunPanel can fill it from a crashed run
 
@@ -85,6 +87,8 @@ export default function RunView({ runId, onChange }) {
             </>
           )}
           {run.status === "failed" && <RetryNotice runId={runId} />}
+
+          <KnowledgeMatches matches={run.known_matches} onOpenBuild={onOpenBuild} />
 
           {run.sandbox && <Sandbox sandbox={run.sandbox} />}
 

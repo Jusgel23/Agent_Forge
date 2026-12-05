@@ -10,7 +10,7 @@ feedback. You can **run the agent for real** in the sandbox. Feedback goes to sp
 that revise only the parts it touches, until you approve. Everything is logged to Postgres.
 
 ```
-START -> reasoner -> retrieve -> coder -> check --+-- failed, retries left --> coder
+START -> lookup -> reasoner -> retrieve -> coder -> check --+-- failed, retries left --> coder
                                                    +-- otherwise --> human_review
 human_review (waits for you) --+-- approved --> END
                                +-- feedback --> route
@@ -38,7 +38,7 @@ gateway/                  sandbox-gateway (tinyproxy): the api's one-way door in
 db/init/01_schema.sql     pgvector + the "logs" schema (runs once, on first start)
 db/init/02_docs.sql       docs.chunks: doc text + embeddings
 db/init/03_langgraph.sql  schema for LangGraph's saved workflow state
-db/init/04_embed_model.sql ... 07_egress_registry.sql  later schema additions
+db/init/04_embed_model.sql ... 08_knowledge_graph.sql  later schema additions
 sandbox/                  checker container: server.py (HTTP), check.py (syntax, names, import, structure),
                           trace_run.py (runs main() or asks a question, records the run trace)
 mcp/                      MCP server (server.py): Agent Forge as tools for Claude Code / Claude Desktop
@@ -62,6 +62,7 @@ api/
     allowlist.py tells the agents which sites a run can reach (reads egress/allowlist)
     export.py   builds the download zip (agent.py, requirements.txt, README.md)
     registry.py egress registry: sites validated by approved agents
+    knowledge.py knowledge graph: extract on approval, two-stage lookup for new builds
     ingest.py   the ingest job: download docs, chunk, embed, store (python -m app.ingest)
     embeddings.py  text -> vectors (fastembed, in-process; model baked into the image)
     docs_search.py similarity search over docs.chunks
@@ -128,6 +129,22 @@ URLs the code builds at runtime, internal names (`db`, `api`, ...) and raw IP ad
 refused. The sandbox can't reach the db or the api; the api reaches the sandbox only through
 `sandbox-gateway`.
 
+## Knowledge graph
+
+Every approved build whose current revision ran successfully teaches Agent Forge what it used:
+
+```
+(agent) -USES-> (endpoint) -ON-> (site)          stored in Postgres: kg.nodes, kg.edges
+   |                |
+   +--HAS--> (capability) <--PROVIDES--+          e.g. "NHL game scoring summary"
+```
+
+Claude extracts the sites, endpoints (URL template, purpose, fields read) and capabilities from the
+code; capability, endpoint and agent nodes get embeddings. **Every new build starts with `lookup`**:
+it finds candidates by meaning, a quick Claude call keeps only the ones that genuinely fit, and the
+matches go to the planner and coder as proven resources (shown on the build as "What we already knew").
+The Sites page shows the graph, a search box to try the lookup, and **Rebuild from approved builds**.
+
 ## Use it from Claude Code (MCP)
 
 The `mcp` service exposes Agent Forge as MCP tools at http://localhost:8100/mcp. Add it once:
@@ -179,6 +196,7 @@ SELECT node, status, started_at, finished_at FROM logs.graph_steps WHERE run_id 
 SELECT command, exit_code, cost_usd, stderr FROM logs.sandbox_results WHERE run_id = '<id>';   -- checks and runs
 SELECT jsonb_array_length(trace) FROM logs.sandbox_results WHERE trace IS NOT NULL;       -- run traces
 SELECT host, description, removed FROM egress.sites;                                        -- egress registry
+SELECT kind, name, description FROM kg.nodes ORDER BY kind;                                  -- knowledge graph
 SELECT feedback, approved FROM logs.feedback WHERE run_id = '<id>';
 SELECT * FROM logs.errors ORDER BY created_at DESC LIMIT 5;
 SELECT source, count(*) FROM docs.chunks GROUP BY source;                   -- what's ingested
