@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05 — a888c1f
+**What changed:** The UI now shows Claude's summarized thinking for every model call, estimated cost per call and per build, a zip export of the agent, and lets you ask a built agent your own question instead of running its main().
+**Why:** To see how Agent Forge reasons, what builds cost on the paid API, use agents outside Agent Forge, and test edge cases.
+**Files:** `ui/src/Thinking.jsx`, `ui/src/RunView.jsx`, `api/app/models.py`, `api/app/export.py`, `sandbox/ask.py` and 12 more
+
 ## 2026-12-05 — a35c59f
 **What changed:** Docs-search embeddings now run inside the api container (fastembed), and Ollama is removed completely: services, volume, image and GPU overlay. The docs now include the Pydantic AI Anthropic model page instead of the Ollama one.
 **Why:** With every agent on Claude, Ollama only served a small embedding model but cost about 9 GB of disk and two containers.
