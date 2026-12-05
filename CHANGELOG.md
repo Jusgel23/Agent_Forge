@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05 — 037271d
+**What changed:** Every Run / Ask now records a trace of what the built agent did (thinking, tool calls and results, retries, answer, tokens), shown as a timeline in the UI and returned by the MCP run_agent tool; run costs count toward the build total.
+**Why:** To see how a built agent behaves when it runs, not just its final output, and to debug crashes step by step.
+**Files:** `sandbox/trace_run.py`, `ui/src/RunTrace.jsx`, `api/app/executor.py`, `api/app/logs.py`, `db/init/06_run_trace.sql` and 8 more
+
 ## 2026-12-05 — a888c1f
 **What changed:** The UI now shows Claude's summarized thinking for every model call, estimated cost per call and per build, a zip export of the agent, and lets you ask a built agent your own question instead of running its main().
 **Why:** To see how Agent Forge reasons, what builds cost on the paid API, use agents outside Agent Forge, and test edge cases.
