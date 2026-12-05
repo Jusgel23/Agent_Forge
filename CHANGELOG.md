@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05 — a35c59f
+**What changed:** Docs-search embeddings now run inside the api container (fastembed), and Ollama is removed completely: services, volume, image and GPU overlay. The docs now include the Pydantic AI Anthropic model page instead of the Ollama one.
+**Why:** With every agent on Claude, Ollama only served a small embedding model but cost about 9 GB of disk and two containers.
+**Files:** `api/app/embeddings.py`, `api/app/ingest.py`, `db/init/04_embed_model.sql`, `docker-compose.yml`, `api/Dockerfile` and 6 more
+
 ## 2026-12-05 — 594f674
 **What changed:** Added the MCP server so Claude Code and Claude Desktop can build, review, run and approve agents through Agent Forge, and fixed the web UI returning "Bad Gateway" after the api container was recreated.
 **Why:** Step 5b of the brief (coding tools can call Agent Forge), plus a bug found when the user tried to create an agent.
