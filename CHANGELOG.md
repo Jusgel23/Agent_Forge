@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05 — f2734bf
+**What changed:** Added the egress registry: when you approve a build whose current revision ran successfully, the sites its code uses are registered, every agent can reach them, and the planner is told about them; a new Sites page lists and removes them.
+**Why:** Once a site is proven safe and working in an approved workflow, other agents should be able to use it without rediscovering it.
+**Files:** `api/app/registry.py`, `db/init/07_egress_registry.sql`, `api/app/workflow.py`, `ui/src/SitesView.jsx`, `api/app/allowlist.py` and 8 more
+
 ## 2026-12-05 — 99bda65
 **What changed:** Built agents can now reach any host written as a URL in their own code, allowed per run by a new token-checking egress proxy, and the planner is free to pick any keyless public API; the Try it panel shows which sites a run can reach.
 **Why:** A Calgary Flames agent couldn't get live scores because the allowlist only had four sites; the user wanted the tool to work out and allow the sites an agent needs.
