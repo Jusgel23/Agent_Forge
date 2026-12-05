@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05 — e3722b4
+**What changed:** Added a knowledge graph of the sites, endpoints and capabilities that approved, validated agents used; every new build first looks up matching knowledge and hands it to the planner and coder, and the UI shows what matched.
+**Why:** So new workflows reuse proven data sources (e.g. an Oilers agent reusing the NHL endpoints the Flames agent proved) instead of rediscovering them.
+**Files:** `api/app/knowledge.py`, `db/init/08_knowledge_graph.sql`, `api/app/workflow.py`, `ui/src/Knowledge.jsx`, `api/app/main.py` and 9 more
+
 ## 2026-12-05 — f2734bf
 **What changed:** Added the egress registry: when you approve a build whose current revision ran successfully, the sites its code uses are registered, every agent can reach them, and the planner is told about them; a new Sites page lists and removes them.
 **Why:** Once a site is proven safe and working in an approved workflow, other agents should be able to use it without rediscovering it.
