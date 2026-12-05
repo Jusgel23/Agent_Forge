@@ -1,7 +1,7 @@
 # Agent Forge: the whole stack. `docker compose up -d --build` brings it all up.
 #
-# Active now: db, ollama, model-pull, ingest, sandbox, api
-# Placeholder (profile "later"): ui. It gets a real build in step 5.
+# Services: db, ollama, model-pull, ingest, sandbox, egress, api, ui
+# Open the UI at http://localhost:3000 (the api's own docs are at http://localhost:8000/docs)
 #
 # GPU: this file runs Ollama on CPU. If you have an NVIDIA GPU, add the overlay:
 #   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
@@ -32,6 +32,10 @@ services:
     environment:
       OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-8192}
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
+      # Keep only one model in memory. The coder (~5.5 GB) and agent model (~3 GB) together
+      # don't fit in Docker's 8 GB on a 16 GB PC; switching costs ~10-30 s of loading instead.
+      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-1}
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-1}
     volumes:
       - ollama_models:/root/.ollama
     healthcheck:
@@ -46,10 +50,9 @@ services:
     image: ollama/ollama:latest
     environment:
       OLLAMA_HOST: http://ollama:11434
-      CHAT_MODEL: ${CHAT_MODEL:-qwen2.5-coder:7b}
       EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
     entrypoint: ["/bin/sh", "-c"]
-    command: ["ollama pull \"$$CHAT_MODEL\" && ollama pull \"$$EMBED_MODEL\""]
+    command: ["ollama pull \"$$EMBED_MODEL\""]
     depends_on:
       ollama:
         condition: service_healthy
@@ -57,15 +60,26 @@ services:
 
   api:
     build: ./api
+    # Secrets come straight from the .env file. Values listed under `environment:` can be
+    # overridden by variables set in Windows itself, which is how a stale key slipped in.
+    env_file: &api-env-file
+      - path: .env
+        required: true
     environment: &api-env
       DATABASE_URL: postgresql://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+      # Claude: ANTHROPIC_API_KEY / AGENT_RUN_API_KEY come from env_file above
+      CHAT_MODEL: ${CHAT_MODEL:-claude-opus-5-5}
+      AGENT_MODEL: ${AGENT_MODEL:-claude-opus-5-5}
+      MODEL_TIMEOUT_S: ${MODEL_TIMEOUT_S:-600}
+      # Ollama only serves the embedding model for docs search now
       OLLAMA_URL: http://ollama:11434
-      CHAT_MODEL: ${CHAT_MODEL:-qwen2.5-coder:7b}
       EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
-      MODEL_TIMEOUT_S: ${MODEL_TIMEOUT_S:-1800}
       DOCS_TOP_K: ${DOCS_TOP_K:-5}
       SANDBOX_URL: http://sandbox:8080
+      SANDBOX_PROXY: http://sandbox-gateway:8888   # the api's only route to the sandbox
       MAX_AUTO_FIXES: ${MAX_AUTO_FIXES:-1}
+    volumes:
+      - ./egress/allowlist:/srv/egress_allowlist:ro   # so the agents know which sites a run can reach
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -75,7 +89,9 @@ services:
         condition: service_completed_successfully
       sandbox:
         condition: service_healthy
-    networks: [default, sandbox_net]
+      sandbox-gateway:
+        condition: service_started
+    networks: [default]   # NOT on sandbox_net: the sandbox must not be able to reach the api
 
   # One-shot: downloads the Pydantic AI + LangGraph docs, embeds them into docs.chunks,
   # then exits. Runs on every `up`, but only embeds chunks it doesn't already have.
@@ -84,6 +100,7 @@ services:
   ingest:
     build: ./api
     command: ["python", "-m", "app.ingest"]
+    env_file: *api-env-file
     environment: *api-env
     depends_on:
       db:
@@ -96,7 +113,10 @@ services:
   # runs generated code itself. Everything below locks the container down.
   sandbox:
     build: ./sandbox
-    networks: [sandbox_net]   # internal-only network: no internet, can't reach db or ollama
+    environment:
+      EGRESS_PROXY: http://egress:8888
+      RUN_TIMEOUT_S: ${RUN_TIMEOUT_S:-900}
+    networks: [sandbox_net]   # internal-only network: no internet, can't reach db or ollama directly
     read_only: true           # root filesystem is read-only...
     tmpfs: ["/tmp:size=64m"]  # ...except a small scratch folder in memory
     cap_drop: [ALL]           # no Linux capabilities
@@ -112,13 +132,38 @@ services:
       timeout: 5s
       retries: 10
 
-  # ---- Placeholders, filled in by later steps. Not started by a plain `up`. ----
-
-  ui:            # step 5: React (Vite) app; talks only to api
-    image: nginx:alpine
-    profiles: ["later"]
+  # The web UI: React app built to static files, served by nginx, which forwards
+  # /api/* to the api service. The browser never talks to anything else.
+  ui:
+    build: ./ui
     ports:
       - "127.0.0.1:3000:80"
+    depends_on:
+      - api
+
+  # Allowlist proxy: the sandbox's only way out, used only when you click Run.
+  # Forwards to hosts listed in egress/allowlist (plus Ollama), refuses everything else.
+  # Edit egress/allowlist and run `docker compose up -d --build egress` to allow more sites.
+  egress:
+    build: ./egress
+    networks: [default, sandbox_net]   # bridges the two: the only link between the sandbox and outside
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  # The api's one-way door into the sandbox. A second copy of the egress proxy whose
+  # allowlist is just "sandbox". The api is not on sandbox_net, so generated code in the
+  # sandbox can't reach it; through this gateway the sandbox can only reach itself.
+  sandbox-gateway:
+    build: ./egress
+    volumes:
+      - ./egress/gateway-allowlist:/etc/tinyproxy/allowlist:ro
+    networks: [default, sandbox_net]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
 
 networks:
   default: {}

@@ -9,17 +9,18 @@ import ast
 
 from pydantic_ai import *
 
+from app.allowlist import *
 from app.models import *
 from app.prompts import *
 
 __all__ = ["SPECIALISTS", "route_feedback", "run_specialist"]
 
-router_agent = Agent(chat_model("router"), instructions=ROUTER_PROMPT, model_settings=model_settings)
+router_agent = Agent(chat_model("router"), instructions=ROUTER_PROMPT, model_settings=model_settings("low"))   # a quick classification
 
 SPECIALISTS = {
-    "prompt": Agent(chat_model("prompt_specialist"), instructions=PROMPT_SPECIALIST_PROMPT, model_settings=model_settings),
-    "tools": Agent(chat_model("tools_specialist"), instructions=TOOLS_SPECIALIST_PROMPT, model_settings=model_settings),
-    "agent": Agent(chat_model("agent_specialist"), instructions=AGENT_SPECIALIST_PROMPT, model_settings=model_settings),
+    "prompt": Agent(chat_model("prompt_specialist"), instructions=PROMPT_SPECIALIST_PROMPT, model_settings=model_settings("medium")),
+    "tools": Agent(chat_model("tools_specialist"), instructions=TOOLS_SPECIALIST_PROMPT, model_settings=model_settings("high")),
+    "agent": Agent(chat_model("agent_specialist"), instructions=AGENT_SPECIALIST_PROMPT, model_settings=model_settings("medium")),
 }
 
 
@@ -103,5 +104,7 @@ async def run_specialist(name: str, *, description: str, code: str, feedback: st
     message = (f"What the agent is for:\n{description}\n\n"
                f"{view_for(name, code)}\n\n"
                f"User feedback:\n{feedback}")
+    if name == "tools" and allowed_sites_note():
+        message += f"\n\n{allowed_sites_note()}"
     result = await SPECIALISTS[name].run(message)
     return result.output

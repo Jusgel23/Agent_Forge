@@ -9,6 +9,7 @@ import time
 
 from pydantic_ai import *
 
+from app.allowlist import *
 from app.docs_search import *
 from app.logs import *
 from app.models import *
@@ -19,7 +20,7 @@ __all__ = ["coder_agent", "retrieve_for", "coder_prompt", "extract_code"]
 coder_agent = Agent(
     chat_model("coder"),
     instructions=CODER_PROMPT,
-    model_settings=model_settings,
+    model_settings=model_settings("high"),   # writing code: think hard
     retries=2,
 )
 
@@ -83,6 +84,8 @@ def coder_prompt(*, description: str, scope: str, docs: str, code: str | None = 
     parts.append(f"The agent to build:\n{description}")
     if scope:
         parts.append(f"Plan:\n{scope}")
+    if allowed_sites_note():
+        parts.append(allowed_sites_note())
     if code:
         parts.append(f"Your previous version:\n```python\n{code}\n```")
     if sandbox_errors:

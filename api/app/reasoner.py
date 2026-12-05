@@ -10,5 +10,5 @@ __all__ = ["reasoner_agent"]
 reasoner_agent = Agent(
     chat_model("reasoner"),
     instructions=REASONER_PROMPT,
-    model_settings=model_settings,
+    model_settings=model_settings("medium"),
 )

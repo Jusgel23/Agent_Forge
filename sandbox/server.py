@@ -1,12 +1,18 @@
 """Sandbox server. The only way code gets into this container.
 
-  POST /check  {"code": "..."}  -> check report (JSON)
-  GET  /health                  -> {"status": "ok"}
+  POST /check  {"code": "..."}                     -> check report (JSON). Offline.
+  POST /run    {"code", "agent_model", "api_key"}    -> actually runs the agent's main()
+  GET  /health                                     -> {"status": "ok"}
 
-Each check writes the code to a fresh temp folder and runs check.py on it in a
-separate process with a time limit. The container itself is the security boundary
-(see docker-compose.yml): no internet, can't reach db or ollama, read-only
-filesystem, no Linux capabilities, runs as nobody, memory/CPU/process limits.
+Each request writes the code to a fresh temp folder and runs it in a separate process
+with a time limit. The container itself is the security boundary (see
+docker-compose.yml): internal network only, read-only filesystem, no Linux
+capabilities, runs as nobody, memory/CPU/process limits.
+
+/check gives the child process no way out at all. /run points the child's HTTP(S)
+proxy settings at the egress container, which forwards only to allowlisted hosts
+(egress/allowlist), which includes the Claude API. Nothing else is reachable either way: the sandbox's
+network has no route to the internet, the db or the api.
 
 Standard library only, so there is as little as possible in here.
 """
@@ -20,12 +26,16 @@ import time
 from http.server import *
 
 TIMEOUT_S = int(os.getenv("CHECK_TIMEOUT_S", "60"))
+RUN_TIMEOUT_S = int(os.getenv("RUN_TIMEOUT_S", "900"))
+EGRESS_PROXY = os.getenv("EGRESS_PROXY", "http://egress:8888")
 MAX_CODE_BYTES = 1_000_000
 CHILD_ENV = {
     "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
     "HOME": "/tmp",
     "PYDANTIC_AI_NO_BANNER": "1",
-    "OLLAMA_BASE_URL": "http://ollama-not-reachable:11434/v1",
+    # Checks build the Agent without calling the model. The client wants a key to
+    # exist, so checks get a placeholder; with no network, it couldn't be used anyway.
+    "ANTHROPIC_API_KEY": "placeholder-for-checks",
 }
 
 
@@ -59,6 +69,34 @@ def run_check(code: str) -> dict:
             "duration_ms": duration_ms}
 
 
+def run_agent(code: str, agent_model: str, api_key: str) -> dict:
+    """Run the file as a script (so main() runs), with network access only via the proxy.
+    The API key is passed per run and never stored here."""
+    env = {
+        **CHILD_ENV,
+        "ANTHROPIC_API_KEY": api_key,
+        "AGENT_MODEL": agent_model,
+        # httpx (used by the agent's tools and by the model client) honors these
+        "HTTP_PROXY": EGRESS_PROXY, "HTTPS_PROXY": EGRESS_PROXY,
+        "http_proxy": EGRESS_PROXY, "https_proxy": EGRESS_PROXY,
+    }
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        code_path = os.path.join(folder, "agent.py")
+        with open(code_path, "w", encoding="utf-8") as f:
+            f.write(code)
+        started = time.perf_counter()
+        try:
+            proc = subprocess.run([sys.executable, "-I", code_path], capture_output=True, text=True,
+                                  timeout=RUN_TIMEOUT_S, cwd=folder, env=env)
+            exit_code, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
+        except subprocess.TimeoutExpired as exc:
+            exit_code = None
+            stdout = (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            stderr = f"Run timed out after {RUN_TIMEOUT_S}s."
+    return {"ok": exit_code == 0, "exit_code": exit_code, "stdout": stdout[-20000:], "stderr": stderr[-20000:],
+            "duration_ms": int((time.perf_counter() - started) * 1000)}
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
@@ -67,16 +105,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        if self.path != "/check":
+        if self.path not in ("/check", "/run"):
             return self._send(404, {"error": "not found"})
         length = int(self.headers.get("Content-Length", 0))
         if length > MAX_CODE_BYTES:
             return self._send(413, {"error": "code too large"})
         try:
-            code = json.loads(self.rfile.read(length))["code"]
+            body = json.loads(self.rfile.read(length))
+            code = body["code"]
         except (ValueError, KeyError, TypeError):
             return self._send(400, {"error": 'expected JSON {"code": "..."}'})
-        self._send(200, run_check(code))
+        if self.path == "/check":
+            self._send(200, run_check(code))
+        else:
+            self._send(200, run_agent(code, body.get("agent_model") or "claude-opus-5-5", body.get("api_key") or ""))
 
     def _send(self, status: int, body: dict):
         data = json.dumps(body).encode()

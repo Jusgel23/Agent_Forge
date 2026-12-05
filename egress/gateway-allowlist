@@ -1,0 +1,2 @@
+# Allowlist for sandbox-gateway: the api reaches the sandbox through it. Nothing else.
+^sandbox$

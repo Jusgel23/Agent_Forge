@@ -10,6 +10,7 @@ Usage: python check.py <agent.py> <report.json>
 Writes the report as JSON (stdout is left to whatever the generated code prints).
 """
 
+import ast
 import importlib.util
 import inspect
 import io
@@ -46,6 +47,14 @@ out, err = io.StringIO(), io.StringIO()
 check(source, "agent.py", Reporter(out, err))
 for line in out.getvalue().splitlines():
     (report["errors"] if "undefined name" in line else report["warnings"]).append(line)
+
+# Common mistake that is valid Python but useless: output_type=BaseModel (the empty base
+# class) instead of a model with fields.
+for node in ast.walk(ast.parse(source)):
+    if isinstance(node, ast.keyword) and node.arg == "output_type" and isinstance(node.value, ast.Name) \
+            and node.value.id == "BaseModel":
+        report["errors"].append(f"agent.py:{node.value.lineno}: output_type=BaseModel is the empty base class. "
+                                "Define a Pydantic model with the output fields and use that.")
 if report["errors"]:
     finish()
 

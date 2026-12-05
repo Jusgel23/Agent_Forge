@@ -11,7 +11,7 @@ __all__ = ["check_code"]
 async def check_code(code: str) -> dict:
     """Returns the sandbox's report: ok, stage, errors, warnings, stdout, stderr, ..."""
     try:
-        async with httpx.AsyncClient(timeout=120) as client:
+        async with httpx.AsyncClient(timeout=120, proxy=settings.sandbox_proxy) as client:
             response = await client.post(f"{settings.sandbox_url}/check", json={"code": code})
             response.raise_for_status()
             report = response.json()

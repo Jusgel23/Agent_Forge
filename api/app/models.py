@@ -1,16 +1,16 @@
 """Model setup: every agent's model goes through LoggedModel.
 
-LoggedModel wraps the real Ollama model. Pydantic AI calls request() once per
-model round trip, so overriding it is the one place that sees every prompt and
-response. It times the call and writes a logs.model_calls row.
+LoggedModel wraps the real Claude model. Pydantic AI calls request() once per model
+round trip, so overriding it is the one place that sees every prompt and response.
+It times the call and writes a logs.model_calls row.
 """
 
 import time
 
 from pydantic_ai.messages import *
-from pydantic_ai.models.ollama import *
+from pydantic_ai.models.anthropic import *
 from pydantic_ai.models.wrapper import *
-from pydantic_ai.providers.ollama import *
+from pydantic_ai.providers.anthropic import *
 
 from app.config import *
 from app.logs import *
@@ -48,10 +48,25 @@ class LoggedModel(WrapperModel):
 
 
 def chat_model(agent_name: str) -> LoggedModel:
-    """The configured local chat model, with logging, labeled with the agent that uses it."""
-    ollama = OllamaModel(settings.chat_model, provider=OllamaProvider(base_url=f"{settings.ollama_url}/v1"))
-    return LoggedModel(ollama, agent_name)
+    """The configured Claude model, with logging, labeled with the agent that uses it."""
+    claude = AnthropicModel(settings.chat_model, provider=AnthropicProvider(api_key=settings.anthropic_api_key))
+    return LoggedModel(claude, agent_name)
 
 
-# Default settings for every call. Local models on CPU can be very slow.
-model_settings = {"timeout": settings.model_timeout_s, "temperature": 0.2}
+def model_settings(effort: str = "high") -> dict:
+    """Settings for one agent's calls.
+
+    effort: how hard Claude thinks (low / medium / high / xhigh / max). Opus 5.5 always
+    uses adaptive thinking; effort is the control. Sampling settings like temperature
+    are not accepted by current Claude models.
+    fallbacks: if a request is declined by a safety classifier, the API retries it on
+    a suitable fallback model instead of failing (server-side refusal fallback, beta).
+    """
+    return {
+        "max_tokens": 16000,
+        "timeout": settings.model_timeout_s,
+        "anthropic_thinking": {"type": "adaptive"},
+        "anthropic_effort": effort,
+        "anthropic_betas": ["server-side-fallback-2026-07-01"],
+        "extra_body": {"fallbacks": "default"},
+    }

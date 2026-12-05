@@ -50,8 +50,10 @@ Rules for the code you write:
 - Only use fields an external API actually returns. If you are not sure a field exists,
   leave it out rather than guess.
 - Only include tools the agent actually uses. No unused or placeholder tools.
-- No paid APIs or API keys. Use a local Ollama model, set up exactly as in the API
-  outline below, reading the model name and Ollama URL from environment variables.
+- The agent's model is Claude, set up exactly as in the API outline below: the model
+  name comes from the AGENT_MODEL environment variable, and the API key from
+  ANTHROPIC_API_KEY (read automatically; never put a key in the code). Tools must not
+  need any other API keys.
 - Use a Pydantic model as output_type when the answer has structure; otherwise plain text.
 - main() runs the agent once on a realistic question taken from the user's request,
   and prints the result. The answer is always in result.output (for structured output:
@@ -73,13 +75,9 @@ import os
 import httpx
 from pydantic import BaseModel
 from pydantic_ai import Agent
-from pydantic_ai.models.ollama import OllamaModel
-from pydantic_ai.providers.ollama import OllamaProvider
+from pydantic_ai.models.anthropic import AnthropicModel
 
-model = OllamaModel(
-    os.getenv("CHAT_MODEL", "qwen2.5-coder:7b"),
-    provider=OllamaProvider(base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")),
-)
+model = AnthropicModel(os.getenv("AGENT_MODEL", "claude-opus-5-5"))   # key from ANTHROPIC_API_KEY
 
 class <OutputName>(BaseModel):          # only if the answer has structure
     <field>: <type>

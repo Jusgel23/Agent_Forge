@@ -1,22 +1,34 @@
 """FastAPI app.
 
   POST /runs                 start a build; returns at once with a run_id (runs in the background)
-  GET  /runs/{id}            status, plan, latest code, sandbox result, and the log timeline
+  GET  /runs                 recent runs (for the UI's sidebar)
+  GET  /runs/{id}            status, plan, latest code, sandbox result, steps, timeline
+  GET  /runs/{id}/events     live updates (Server-Sent Events): the same data as GET /runs/{id},
+                             sent again whenever it changes
+  GET  /runs/{id}/logs       everything logged for the run (for the log viewer)
+  GET  /model_calls/{id}     one model call, including its full prompt
   POST /runs/{id}/feedback   approve, or send feedback for another revision
+  POST /runs/{id}/execute    run the latest code for real in the sandbox (takes minutes on CPU)
+  POST /runs/{id}/retry      re-run a failed build from the step that failed
   GET  /health               liveness check
 
 Run statuses: running -> awaiting_feedback -> running -> ... -> approved (or failed).
-Open http://localhost:8000/docs to try them in the browser.
+The UI (http://localhost:3000) uses these. Or try them at http://localhost:8000/docs.
 """
 
+import asyncio
+import json
 import uuid
 from contextlib import *
 
 from fastapi import *
+from fastapi.encoders import *
+from fastapi.responses import *
 from pydantic import *
 
 from app.config import *
 from app.db import *
+from app.executor import *
 from app.logs import *
 from app.workflow import *
 
@@ -56,11 +68,15 @@ async def create_run(req: BuildRequest):
             "next": f"GET /runs/{run_id} to watch progress"}
 
 
-@app.get("/runs/{run_id}")
-async def read_run(run_id: uuid.UUID):
+@app.get("/runs")
+async def read_runs():
+    return await list_runs()
+
+
+async def run_payload(run_id) -> dict | None:
     run = await get_run(run_id)
     if run is None:
-        raise HTTPException(status_code=404, detail="run not found")
+        return None
     return {
         "run_id": run_id,
         "status": run["status"],
@@ -68,8 +84,57 @@ async def read_run(run_id: uuid.UUID):
         "started_at": run["started_at"],
         "finished_at": run["finished_at"],
         **await build_state(run_id),
+        "execution": await execution_state(run_id),
+        "steps": run["steps"],
         "timeline": run["timeline"],
     }
+
+
+@app.get("/runs/{run_id}")
+async def read_run(run_id: uuid.UUID):
+    payload = await run_payload(run_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    return payload
+
+
+@app.get("/runs/{run_id}/events")
+async def run_events(run_id: uuid.UUID, request: Request):
+    """Server-Sent Events. Checks the run every 2 seconds and sends it whenever anything
+    changed (a step started or finished, new code, a status change). The browser's
+    EventSource reconnects by itself if the connection drops."""
+    async def stream():
+        last, idle = None, 0
+        while not await request.is_disconnected():
+            payload = await run_payload(run_id)
+            if payload is None:
+                yield 'event: error\ndata: "run not found"\n\n'
+                return
+            data = json.dumps(jsonable_encoder(payload))
+            if data != last:
+                yield f"event: update\ndata: {data}\n\n"
+                last, idle = data, 0
+            else:
+                idle += 1
+                if idle % 10 == 0:
+                    yield ": keep-alive\n\n"   # comment line; stops proxies from closing the connection
+            await asyncio.sleep(2)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.get("/runs/{run_id}/logs")
+async def read_run_logs(run_id: uuid.UUID):
+    return await get_run_logs(run_id)
+
+
+@app.get("/model_calls/{call_id}")
+async def read_model_call(call_id: int):
+    call = await get_model_call(call_id)
+    if call is None:
+        raise HTTPException(status_code=404, detail="model call not found")
+    return call
 
 
 @app.post("/runs/{run_id}/feedback")
@@ -77,9 +142,35 @@ async def send_feedback(run_id: uuid.UUID, req: FeedbackRequest):
     run = await get_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="run not found")
-    if run["status"] != "awaiting_feedback":
-        raise HTTPException(status_code=409, detail=f"run is '{run['status']}', not awaiting feedback")
     if not req.approved and not req.feedback.strip():
         raise HTTPException(status_code=422, detail="send feedback text, or approved: true")
+    if run["status"] == "approved" and not req.approved:
+        await reopen_build(run_id, req.feedback.strip())   # approved builds can still get more feedback
+        return {"run_id": run_id, "status": "running", "reopened": True}
+    if run["status"] != "awaiting_feedback":
+        raise HTTPException(status_code=409, detail=f"run is '{run['status']}', not awaiting feedback")
     await resume_build(run_id, req.approved, req.feedback)
     return {"run_id": run_id, "status": "running" if not req.approved else "finishing"}
+
+
+@app.post("/runs/{run_id}/execute")
+async def execute_run(run_id: uuid.UUID):
+    state = await build_state(run_id)
+    if not state.get("code"):
+        raise HTTPException(status_code=409, detail="this run has no code yet")
+    if not start_execution(run_id, state["code"], state.get("revision", 0)):
+        raise HTTPException(status_code=409, detail="already running")
+    return {"run_id": run_id, "execution": "running"}
+
+
+@app.post("/runs/{run_id}/retry")
+async def retry_run(run_id: uuid.UUID):
+    """Re-run a failed build from the step that failed."""
+    run = await get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    if run["status"] != "failed":
+        raise HTTPException(status_code=409, detail=f"run is '{run['status']}', not failed")
+    if not await retry_build(run_id):
+        raise HTTPException(status_code=409, detail="nothing to retry: the build has no unfinished step")
+    return {"run_id": run_id, "status": "running"}

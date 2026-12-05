@@ -1,12 +1,13 @@
 # Agent Forge
 
 An AI agent that builds other AI agents (inspired by the original Python version of Archon).
-Everything runs in Docker with local open-weight models served by Ollama. No paid APIs.
+Everything runs in Docker. The agents use Claude (Anthropic API); docs search uses a small local
+embedding model served by Ollama.
 
-**Status: step 4.** Describe an agent; a LangGraph workflow plans it, writes it (using the current
-Pydantic AI docs, embedded locally), checks it in a locked-down sandbox, then pauses for your
-feedback. Feedback goes to specialist agents that revise only the parts it touches, until you
-approve. Everything is logged to Postgres.
+**Status: step 5a (web UI) + Claude.** Describe an agent; a LangGraph workflow plans it, writes it
+(using the current Pydantic AI docs), checks it in a locked-down sandbox, then pauses for your
+feedback. You can **run the agent for real** in the sandbox. Feedback goes to specialist agents
+that revise only the parts it touches, until you approve. Everything is logged to Postgres.
 
 ```
 START -> reasoner -> retrieve -> coder -> check --+-- failed, retries left --> coder
@@ -21,7 +22,7 @@ route --+-- "rewrite" --> coder
 
 **Specialists (step 4).** The router (a short model call) decides which parts your feedback is
 about. Each specialist sees only its part of the file and returns only that part, which is
-much less to generate than a full rewrite (on CPU a revision took ~3.5 min instead of ~7-15).
+much less to generate than a full rewrite.
 `merge.py` splices the parts back in without a model call. It applies only definitions that
 actually changed, whichever specialist wrote them, so a specialist echoing unchanged code can't
 undo another's fix. Anything it can't merge falls back to a full rewrite by the coder.
@@ -30,26 +31,33 @@ undo another's fix. Anything it can't merge falls back to a full rewrite by the 
 
 ```
 docker-compose.yml        the whole stack
-docker-compose.gpu.yml    optional overlay: NVIDIA GPU for Ollama
-.env.example              config (model names etc.); copy to .env to change
+docker-compose.gpu.yml    optional overlay: NVIDIA GPU for Ollama (embeddings only now; rarely needed)
+.env.example              config: API key, model names; copy to .env
+egress/                   allowlist proxy (tinyproxy): the sandbox's only way out during runs.
+                          allowlist = sites a running agent may reach; gateway-allowlist = the
+                          api's one-way door into the sandbox (sandbox-gateway service)
 db/init/01_schema.sql     pgvector + the "logs" schema (runs once, on first start)
 db/init/02_docs.sql       docs.chunks: doc text + embeddings
 db/init/03_langgraph.sql  schema for LangGraph's saved workflow state
 sandbox/                  checker container: server.py (HTTP) + check.py (syntax, names, import, structure)
+ui/                       React (Vite) app, built to static files and served by nginx (nginx.conf
+                          forwards /api/* to the api). src/: App, RunView (live build), LogsView, NewBuild
 api/
   Dockerfile, requirements.txt
   app/
     config.py   settings from env vars
     db.py       Postgres connection pool
     logs.py     functions that write logs.* rows; run_id carried in a context variable
-    models.py   LoggedModel: wraps the Ollama model, logs every model call
+    models.py   LoggedModel: wraps the Claude model, logs every model call; per-role effort
     prompts.py  all agent prompts, plus exact field lists for free APIs
     reasoner.py the planning agent
     coder.py    the coder agent, doc retrieval, search_docs tool, prompt building
     specialists.py  feedback router + prompt/tools/agent specialists, per-specialist code views
     merge.py    splices specialist output into the file (no model call)
     workflow.py the LangGraph graph: nodes, routing, pause/resume, Postgres checkpointer
-    sandbox_client.py  sends code to the sandbox, logs the result
+    sandbox_client.py  sends code to the sandbox for checking, logs the result
+    executor.py runs a build's code for real in the sandbox (Run button), logs the result
+    allowlist.py tells the agents which sites a run can reach (reads egress/allowlist)
     ingest.py   the ingest job: download docs, chunk, embed, store (python -m app.ingest)
     embeddings.py  text -> vectors via Ollama
     docs_search.py similarity search over docs.chunks
@@ -59,32 +67,49 @@ api/
 ## Run it
 
 ```powershell
-copy .env.example .env      # optional; edit CHAT_MODEL to fit your hardware
+copy .env.example .env      # then open .env and set ANTHROPIC_API_KEY
 docker compose up -d --build
-docker compose logs -f model-pull   # first run downloads models (several GB)
 ```
 
-With an NVIDIA GPU: `docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build`
+Get a key at https://platform.claude.com/settings/keys. Put it only in `.env` (git-ignored); the
+api reads it straight from that file, so a stale `ANTHROPIC_API_KEY` set in Windows can't override it.
+Models are set per role in `.env` (`CHAT_MODEL` for Agent Forge's agents, `AGENT_MODEL` for the agents
+it builds; both default to `claude-opus-5-5`). Optionally set `AGENT_RUN_API_KEY` to a separate key
+with a low spend limit: generated agents hold that key while they run.
 
-Then open http://localhost:8000/docs:
+Then open **http://localhost:3000**:
 
-1. **POST /runs** with `{"description": "..."}`. Returns a `run_id` immediately; the build runs in the background.
-2. **GET /runs/{run_id}** to watch. `status` goes `running` -> `awaiting_feedback`. Then you see the
-   plan (`scope`), the `code` and the `sandbox` check result.
-3. **POST /runs/{run_id}/feedback** with `{"approved": false, "feedback": "..."}` for another revision,
-   or `{"approved": true}` to finish. Specific instructions work best with small models
-   ("in get_weather, return X") rather than goals ("make the umbrella logic better").
+1. **+ New build**: describe the agent and click Start build.
+2. Watch it live: each step (planning, reading docs, writing code, sandbox check...) appears as
+   it happens, with timings. The plan, the code and the sandbox result fill in as they're ready.
+3. When it says **needs review**, type what to change and click **Send feedback**, or click **Approve**.
+   Specific instructions work best ("in get_weather, also return X").
+4. **Try it** runs the agent's `main()` for real in the sandbox and shows its output or crash.
+   If it crashed, **Use as feedback** turns the error into feedback for the next revision.
+5. Approved builds can be reopened with more feedback; failed builds can be retried from the failed step.
+6. The **Logs** tab shows everything recorded for the run: steps, model calls (with full prompts),
+   tool calls, sandbox checks, feedback and errors.
 
-On CPU, a first pass takes ~10-15 minutes and each revision ~8-10.
+The same API is at http://localhost:8000/docs (`POST /runs`, `GET /runs/{id}`, `GET /runs/{id}/events`
+for live updates, `POST /runs/{id}/feedback`).
 
-The sandbox has no network, so it checks code without running the agent (syntax, undefined names,
-imports, an Agent and an async main() exist). It can't catch wrong API fields; that's what your review is for.
+If the api restarts mid-build, the build resumes from its last completed step on startup
+(LangGraph checkpoints every step in Postgres).
+
+A first pass takes under a minute; a revision a few seconds to a minute.
+
+**Sandbox.** Every revision is checked offline: syntax, undefined names, imports, an Agent and an
+async `main()` exist, no empty `output_type=BaseModel`. **Run** executes the agent for real with
+network access only through the egress proxy: the Claude API plus the sites in `egress/allowlist`
+(edit it, then `docker compose up -d --build egress` to allow more). The sandbox can't reach the db,
+the api or anything else; the api reaches the sandbox only through `sandbox-gateway`.
 
 ## Docs (RAG)
 
 The `ingest` service runs on every `up`: it downloads the Pydantic AI and LangGraph docs,
 splits them into ~2,000-character chunks, embeds them, and stores them in `docs.chunks`.
 The first run takes about an hour on CPU. After that it only embeds what changed (seconds).
+Ollama now only serves this embedding model (`nomic-embed-text`, 274 MB).
 Run it by hand any time: `docker compose run --rm ingest`. Which pages it keeps is set by
 `SOURCES` in `api/app/ingest.py`.
 
@@ -113,6 +138,6 @@ Postgres is also on `localhost:5432` (user/password/db `forge`) for a GUI client
 
 ## Reset
 
-`docker compose down -v` deletes the database, downloaded models and ingested docs. Use it after
+`docker compose down -v` deletes the database, the embedding model and ingested docs. Use it after
 editing a `db/init/*.sql` file, or apply that one file by hand:
 `docker compose exec -T db psql -U forge -f /docker-entrypoint-initdb.d/<file>.sql`

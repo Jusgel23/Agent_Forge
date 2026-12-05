@@ -29,6 +29,7 @@ from langgraph.types import *
 from psycopg.rows import *
 from psycopg_pool import *
 
+from app.allowlist import *
 from app.coder import *
 from app.config import *
 from app.logs import *
@@ -37,7 +38,7 @@ from app.merge import *
 from app.sandbox_client import *
 from app.specialists import *
 
-__all__ = ["open_workflow", "close_workflow", "start_build", "resume_build", "build_state"]
+__all__ = ["open_workflow", "close_workflow", "start_build", "resume_build", "reopen_build", "retry_build", "build_state"]
 
 
 class BuildState(typing.TypedDict, total=False):
@@ -64,7 +65,8 @@ def _summary(data: dict) -> dict:
     for key, value in (data or {}).items():
         if key == "docs":
             continue
-        out[key] = value[:500] + "..." if isinstance(value, str) and len(value) > 500 else value
+        long_text = isinstance(value, str) and len(value) > 500 and key != "code"   # keep code whole: it's how you trace changes
+        out[key] = value[:500] + "..." if long_text else value
     return out
 
 
@@ -88,7 +90,9 @@ def step(name: str, fn):
 # ---------- nodes ----------
 
 async def reasoner(state: BuildState):
-    result = await reasoner_agent.run(state["description"])
+    note = allowed_sites_note()
+    message = f"{state['description']}\n\n{note}" if note else state["description"]
+    result = await reasoner_agent.run(message)
     return {"scope": result.output}
 
 
@@ -218,11 +222,38 @@ async def open_workflow() -> None:
     checkpointer = AsyncPostgresSaver(_checkpoint_pool)
     await checkpointer.setup()   # creates/migrates its tables; safe to run every startup
     _app = build_graph().compile(checkpointer=checkpointer)
+    await recover_runs()
+
+
+async def recover_runs() -> None:
+    """Builds run as background tasks inside the api process, so restarting the api
+    stops them mid-step. Their state was checkpointed after every completed step, so on
+    startup we pick each one up where it stopped. Runs from before the workflow existed
+    (no checkpoint) are marked 'interrupted'."""
+    for run_id in await run_ids_with_status("running"):
+        current_run_id.set(run_id)
+        await close_open_steps(run_id)     # steps cut off by the restart
+        snapshot = await _app.aget_state(_config(run_id))
+        if not snapshot.values:
+            await update_run(run_id, "interrupted", finished=True)
+        elif _paused(snapshot):
+            await update_run(run_id, "awaiting_feedback")      # it had already paused for review
+        elif snapshot.next:
+            print(f"[workflow] resuming run {run_id} at {list(snapshot.next)}", flush=True)
+            _launch(_drive(run_id, None))   # input None = continue from the last checkpoint
+        else:
+            await update_run(run_id, "approved", finished=True)
 
 
 async def close_workflow() -> None:
     if _checkpoint_pool:
         await _checkpoint_pool.close()
+
+
+def _paused(snapshot) -> bool:
+    """True when the graph is stopped at interrupt() waiting for feedback (as opposed to
+    merely having a next step, which is also the case mid-build)."""
+    return any(task.interrupts for task in snapshot.tasks)
 
 
 def _config(run_id) -> dict:
@@ -235,7 +266,7 @@ async def _drive(run_id, graph_input) -> None:
     try:
         await _app.ainvoke(graph_input, _config(run_id))
         snapshot = await _app.aget_state(_config(run_id))
-        if snapshot.next:   # stopped at human_review
+        if _paused(snapshot):   # stopped at human_review
             await update_run(run_id, "awaiting_feedback")
         else:
             await update_run(run_id, "approved", finished=True)
@@ -262,12 +293,37 @@ async def resume_build(run_id, approved: bool, feedback: str | None) -> None:
     _launch(_drive(run_id, Command(resume={"approved": approved, "feedback": feedback})))
 
 
+async def reopen_build(run_id, feedback: str) -> None:
+    """Send feedback to a build that was already approved (finished). We write the
+    feedback into the saved state as if human_review had just produced it; LangGraph
+    then follows human_review's outgoing edge (not approved -> route) and carries on."""
+    current_run_id.set(run_id)
+    await log_feedback(feedback, False)
+    await _app.aupdate_state(_config(run_id), {"approved": False, "feedback": feedback, "auto_fixes": 0},
+                             as_node="human_review")
+    await update_run(run_id, "running", reopened=True)
+    _launch(_drive(run_id, None))
+
+
+async def retry_build(run_id) -> bool:
+    """Re-run a failed build from the step that failed. Every completed step is
+    checkpointed, so invoking with no input continues from just before the failure."""
+    snapshot = await _app.aget_state(_config(run_id))
+    if not snapshot.next:
+        return False
+    current_run_id.set(run_id)
+    await close_open_steps(run_id)
+    await update_run(run_id, "running", reopened=True)
+    _launch(_drive(run_id, None))
+    return True
+
+
 async def build_state(run_id) -> dict:
     """Current workflow state for a run: where it is and what it has produced."""
     snapshot = await _app.aget_state(_config(run_id))
     values = snapshot.values or {}
     return {
-        "waiting_for_feedback": bool(snapshot.next),
+        "waiting_for_feedback": _paused(snapshot),
         "next_step": list(snapshot.next),
         "revision": values.get("revision", 0),
         "scope": values.get("scope"),

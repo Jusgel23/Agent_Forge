@@ -1,0 +1,5 @@
+^api\.anthropic\.com$
+(^|\.)open-meteo\.com$
+(^|\.)wikipedia\.org$
+(^|\.)wikimedia\.org$
+(^|\.)tvmaze\.com$
