@@ -17,9 +17,10 @@ async def find_chunks(query: str, k: int | None = None) -> list[dict]:
             """SELECT source, url, title, content,
                       (1 - (embedding <=> %(v)s::vector))::float8 AS score
                FROM docs.chunks
+               WHERE embed_model = %(m)s     -- only compare vectors made by the same model
                ORDER BY embedding <=> %(v)s::vector
                LIMIT %(k)s""",
-            {"v": vector, "k": k or settings.docs_top_k},
+            {"v": vector, "k": k or settings.docs_top_k, "m": settings.embed_model_id},
         )
         return await cursor.fetchall()
 

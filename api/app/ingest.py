@@ -17,6 +17,7 @@ import time
 
 import httpx
 
+from app.config import *
 from app.db import *
 from app.embeddings import *
 from app.logs import *
@@ -27,8 +28,8 @@ __all__ = ["SOURCES", "chunk_markdown", "main"]
 SOURCES = {
     "pydantic-ai": {
         "index": "https://pydantic.dev/docs/ai/llms.txt",
-        # models/: only the overview and Ollama pages. We never use the other providers.
-        "include": r"^https://pydantic\.dev/docs/ai/(overview|core-concepts|tools-toolsets|models/(overview|ollama)"
+        # models/: only the overview and Anthropic (Claude) pages. We never use the other providers.
+        "include": r"^https://pydantic\.dev/docs/ai/(overview|core-concepts|tools-toolsets|models/(overview|anthropic)"
                    r"|capabilities|examples|guides|graph|mcp|integrations|production)/.*\.md$",
     },
     "langgraph": {
@@ -167,7 +168,8 @@ async def store_page(source: str, url: str, markdown: str) -> tuple[int, int, in
                      "content": content, "content_hash": digest})
 
     async with pool.connection() as conn:
-        cursor = await conn.execute("SELECT content_hash FROM docs.chunks WHERE url = %s", (url,))
+        cursor = await conn.execute("SELECT content_hash FROM docs.chunks WHERE url = %s AND embed_model = %s",
+                                    (url, settings.embed_model_id))
         existing = {r[0] for r in await cursor.fetchall()}
 
     new_rows = [r for r in rows if r["content_hash"] not in existing]
@@ -178,18 +180,23 @@ async def store_page(source: str, url: str, markdown: str) -> tuple[int, int, in
             row["embedding"] = to_pgvector(vector)
 
     wanted = [r["content_hash"] for r in rows]
+    for row in new_rows:
+        row["embed_model"] = settings.embed_model_id
     async with pool.connection() as conn:
         async with conn.transaction():
             if new_rows:
                 await conn.cursor().executemany(
-                    """INSERT INTO docs.chunks (source, url, title, chunk_index, content, content_hash, embedding)
+                    """INSERT INTO docs.chunks
+                         (source, url, title, chunk_index, content, content_hash, embedding, embed_model)
                        VALUES (%(source)s, %(url)s, %(title)s, %(chunk_index)s, %(content)s,
-                               %(content_hash)s, %(embedding)s::vector)
-                       ON CONFLICT (content_hash) DO NOTHING""",
+                               %(content_hash)s, %(embedding)s::vector, %(embed_model)s)
+                       ON CONFLICT (content_hash, embed_model) DO NOTHING""",
                     new_rows,
                 )
             cursor = await conn.execute(
-                "DELETE FROM docs.chunks WHERE url = %s AND NOT (content_hash = ANY(%s))", (url, wanted)
+                """DELETE FROM docs.chunks
+                   WHERE url = %s AND embed_model = %s AND NOT (content_hash = ANY(%s))""",
+                (url, settings.embed_model_id, wanted)
             )
             removed = cursor.rowcount
     return len(new_rows), len(rows) - len(new_rows), removed
@@ -199,7 +206,7 @@ async def store_page(source: str, url: str, markdown: str) -> tuple[int, int, in
 
 async def ingest_source(client: httpx.AsyncClient, name: str, config: dict) -> None:
     urls = page_urls(await fetch(client, config["index"]), config["include"])
-    print(f"[{name}] {len(urls)} pages", flush=True)
+    print(f"[{name}] {len(urls)} pages (embedding with {settings.embed_model_id})", flush=True)
     if not urls:   # index changed or site down: change nothing rather than delete everything
         print(f"[{name}] FAILED: no pages found in {config['index']}; skipping", file=sys.stderr, flush=True)
         return
@@ -223,7 +230,8 @@ async def ingest_source(client: httpx.AsyncClient, name: str, config: dict) -> N
     # Pages that are no longer in the index (or no longer match the filter): drop their chunks
     async with pool.connection() as conn:
         cursor = await conn.execute(
-            "DELETE FROM docs.chunks WHERE source = %s AND NOT (url = ANY(%s))", (name, urls)
+            "DELETE FROM docs.chunks WHERE source = %s AND embed_model = %s AND NOT (url = ANY(%s))",
+            (name, settings.embed_model_id, urls)
         )
         dropped = cursor.rowcount
     print(f"[{name}] done: {totals[0]} added, {totals[1]} unchanged, {totals[2]} removed, "
@@ -238,9 +246,10 @@ async def main() -> None:
             for name, config in SOURCES.items():
                 await ingest_source(client, name, config)
         async with pool.connection() as conn:
-            cursor = await conn.execute("SELECT source, count(*) FROM docs.chunks GROUP BY source ORDER BY source")
-            for source, count in await cursor.fetchall():
-                print(f"docs.chunks: {source} = {count}", flush=True)
+            cursor = await conn.execute(
+                "SELECT embed_model, source, count(*) FROM docs.chunks GROUP BY 1, 2 ORDER BY 1, 2")
+            for model, source, count in await cursor.fetchall():
+                print(f"docs.chunks: [{model}] {source} = {count}", flush=True)
     finally:
         await close_db()
     print(f"ingest finished in {time.perf_counter() - started:.0f}s", flush=True)

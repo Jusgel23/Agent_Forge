@@ -1,10 +1,8 @@
 # Agent Forge: the whole stack. `docker compose up -d --build` brings it all up.
 #
-# Services: db, ollama, model-pull, ingest, sandbox, egress, sandbox-gateway, api, ui, mcp
+# Services: db, ingest, sandbox, egress, sandbox-gateway, api, ui, mcp
 # Open the UI at http://localhost:3000 (the api's own docs are at http://localhost:8000/docs)
 #
-# GPU: this file runs Ollama on CPU. If you have an NVIDIA GPU, add the overlay:
-#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
 
 name: agent-forge
 
@@ -27,37 +25,6 @@ services:
       timeout: 5s
       retries: 20
 
-  ollama:
-    image: ollama/ollama:latest
-    environment:
-      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-8192}
-      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
-      # Keep only one model in memory. The coder (~5.5 GB) and agent model (~3 GB) together
-      # don't fit in Docker's 8 GB on a 16 GB PC; switching costs ~10-30 s of loading instead.
-      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-1}
-      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-1}
-    volumes:
-      - ollama_models:/root/.ollama
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 10s
-      timeout: 5s
-      retries: 30
-
-  # One-shot: downloads the configured models into the ollama volume, then exits.
-  # Fast after the first run because the models are already there.
-  model-pull:
-    image: ollama/ollama:latest
-    environment:
-      OLLAMA_HOST: http://ollama:11434
-      EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
-    entrypoint: ["/bin/sh", "-c"]
-    command: ["ollama pull \"$$EMBED_MODEL\""]
-    depends_on:
-      ollama:
-        condition: service_healthy
-    restart: "no"
-
   api:
     build: ./api
     # Secrets come straight from the .env file. Values listed under `environment:` can be
@@ -71,9 +38,9 @@ services:
       CHAT_MODEL: ${CHAT_MODEL:-claude-opus-5-5}
       AGENT_MODEL: ${AGENT_MODEL:-claude-opus-5-5}
       MODEL_TIMEOUT_S: ${MODEL_TIMEOUT_S:-600}
-      # Ollama only serves the embedding model for docs search now
-      OLLAMA_URL: http://ollama:11434
-      EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
+      # Docs-search embeddings run inside the container (fastembed); see api/app/embeddings.py
+      EMBED_BACKEND: fastembed
+      EMBED_MODEL: nomic-ai/nomic-embed-text-v1.5-Q
       DOCS_TOP_K: ${DOCS_TOP_K:-5}
       SANDBOX_URL: http://sandbox:8080
       SANDBOX_PROXY: http://sandbox-gateway:8888   # the api's only route to the sandbox
@@ -85,8 +52,6 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      model-pull:
-        condition: service_completed_successfully
       sandbox:
         condition: service_healthy
       sandbox-gateway:
@@ -105,8 +70,6 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      model-pull:
-        condition: service_completed_successfully
     restart: "no"
 
   # Checks generated agent code. The api sends code here over sandbox_net; it never
@@ -116,7 +79,7 @@ services:
     environment:
       EGRESS_PROXY: http://egress:8888
       RUN_TIMEOUT_S: ${RUN_TIMEOUT_S:-900}
-    networks: [sandbox_net]   # internal-only network: no internet, can't reach db or ollama directly
+    networks: [sandbox_net]   # internal-only network: no internet, can't reach db or api directly
     read_only: true           # root filesystem is read-only...
     tmpfs: ["/tmp:size=64m"]  # ...except a small scratch folder in memory
     cap_drop: [ALL]           # no Linux capabilities
@@ -158,7 +121,7 @@ services:
     restart: unless-stopped
 
   # Allowlist proxy: the sandbox's only way out, used only when you click Run.
-  # Forwards to hosts listed in egress/allowlist (plus Ollama), refuses everything else.
+  # Forwards to hosts listed in egress/allowlist (incl. the Claude API), refuses everything else.
   # Edit egress/allowlist and run `docker compose up -d --build egress` to allow more sites.
   egress:
     build: ./egress
@@ -188,4 +151,3 @@ networks:
 
 volumes:
   db_data: {}
-  ollama_models: {}

@@ -16,14 +16,21 @@ class Settings(BaseSettings):
     agent_run_api_key: str = ""
     model_timeout_s: float = 600
 
-    # Ollama now only serves the embedding model for docs search.
+    # Embeddings for docs search.
+    #   fastembed: runs inside this container (ONNX on CPU); the model is baked into the image.
+    #   ollama:    the older setup, served by the ollama container.
+    embed_backend: str = "fastembed"
+    embed_model: str = "nomic-ai/nomic-embed-text-v1.5-Q"   # for ollama: "nomic-embed-text"
+    fastembed_cache: str = "/models"
     ollama_url: str = "http://ollama:11434"
-
-    # Embeddings. nomic-embed-text wants these prefixes on its inputs; other
-    # embedding models may want different ones (or none).
-    embed_model: str = "nomic-embed-text"
+    # nomic models want these prefixes on their inputs; other models may want none.
     embed_doc_prefix: str = "search_document: "
     embed_query_prefix: str = "search_query: "
+
+    @property
+    def embed_model_id(self) -> str:
+        """Stored with every chunk; searches only compare chunks from the same model."""
+        return f"{self.embed_backend}:{self.embed_model}"
 
     # Retrieval
     docs_top_k: int = 5

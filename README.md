@@ -1,8 +1,8 @@
 # Agent Forge
 
 An AI agent that builds other AI agents (inspired by the original Python version of Archon).
-Everything runs in Docker. The agents use Claude (Anthropic API); docs search uses a small local
-embedding model served by Ollama.
+Everything runs in Docker. The agents use Claude (Anthropic API); docs search uses a small
+embedding model that runs inside the api container (no local LLMs, no GPU needed).
 
 **Status: all 5 steps done (web UI, MCP server) on Claude.** Describe an agent; a LangGraph workflow plans it, writes it
 (using the current Pydantic AI docs), checks it in a locked-down sandbox, then pauses for your
@@ -31,7 +31,6 @@ undo another's fix. Anything it can't merge falls back to a full rewrite by the 
 
 ```
 docker-compose.yml        the whole stack
-docker-compose.gpu.yml    optional overlay: NVIDIA GPU for Ollama (embeddings only now; rarely needed)
 .env.example              config: API key, model names; copy to .env
 egress/                   allowlist proxy (tinyproxy): the sandbox's only way out during runs.
                           allowlist = sites a running agent may reach; gateway-allowlist = the
@@ -60,7 +59,7 @@ api/
     executor.py runs a build's code for real in the sandbox (Run button), logs the result
     allowlist.py tells the agents which sites a run can reach (reads egress/allowlist)
     ingest.py   the ingest job: download docs, chunk, embed, store (python -m app.ingest)
-    embeddings.py  text -> vectors via Ollama
+    embeddings.py  text -> vectors (fastembed, in-process; model baked into the image)
     docs_search.py similarity search over docs.chunks
     main.py     FastAPI routes
 ```
@@ -130,8 +129,10 @@ show up in the web UI too.
 
 The `ingest` service runs on every `up`: it downloads the Pydantic AI and LangGraph docs,
 splits them into ~2,000-character chunks, embeds them, and stores them in `docs.chunks`.
-The first run takes about an hour on CPU. After that it only embeds what changed (seconds).
-Ollama now only serves this embedding model (`nomic-embed-text`, 274 MB).
+The first run takes about 30 minutes on CPU. After that it only embeds what changed (seconds).
+Embeddings come from `nomic-embed-text-v1.5` (quantized, 130 MB) running in the container via
+fastembed. Each chunk records which model embedded it, so changing the model is safe: re-run
+ingest with the new one and searches only compare chunks from the same model.
 Run it by hand any time: `docker compose run --rm ingest`. Which pages it keeps is set by
 `SOURCES` in `api/app/ingest.py`.
 
@@ -160,6 +161,6 @@ Postgres is also on `localhost:5432` (user/password/db `forge`) for a GUI client
 
 ## Reset
 
-`docker compose down -v` deletes the database, the embedding model and ingested docs. Use it after
+`docker compose down -v` deletes the database (logs, builds, ingested docs). Use it after
 editing a `db/init/*.sql` file, or apply that one file by hand:
 `docker compose exec -T db psql -U forge -f /docker-entrypoint-initdb.d/<file>.sql`

@@ -10,6 +10,11 @@ WORKDIR /srv
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
+# Bake the docs-search embedding model (~130 MB) into the image, so the container never
+# downloads anything at runtime.
+RUN python -c "from fastembed import TextEmbedding; TextEmbedding('nomic-ai/nomic-embed-text-v1.5-Q', cache_dir='/models')"
+ENV HF_HUB_OFFLINE=1
+
 COPY app ./app
 
 EXPOSE 8000
