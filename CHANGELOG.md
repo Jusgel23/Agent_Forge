@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05 — ff859ee
+**What changed:** Added the LangGraph build workflow (reasoner, doc retrieval, coder, sandbox check, pause for feedback, revise until approved), a locked-down sandbox container that checks generated code, and background builds with feedback endpoints.
+**Why:** Step 3: turn single-shot code generation into the plan, write, check, review loop from the project brief.
+**Files:** `api/app/workflow.py`, `sandbox/check.py`, `sandbox/server.py`, `api/app/main.py`, `docker-compose.yml` and 13 more
+
 ## 2026-12-05 — 3b01284
 **What changed:** Added the docs ingest job (Pydantic AI and LangGraph docs chunked, embedded and stored in `docs.chunks`) and retrieval for the coder: top doc sections are injected before every build, plus a `search_docs` tool.
 **Why:** Step 2: local models know older library versions; grounding the coder in current docs improves the code it writes.
