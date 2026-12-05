@@ -1,9 +1,13 @@
-"""Step 3: the LangGraph build workflow.
+"""The LangGraph build workflow (steps 3 and 4).
 
     START -> reasoner -> retrieve -> coder -> check --+-- check failed, retries left --> coder
                                                        +-- otherwise --> human_review
     human_review (pauses for you) --+-- approved --> END
-                                    +-- feedback --> coder
+                                    +-- feedback --> route
+    route --+-- "rewrite" --> coder
+            +-- some of: prompt_specialist / tools_specialist / agent_specialist  (in parallel)
+                  --> merge --+-- merged --> check
+                              +-- couldn't merge --> coder (full rewrite with your feedback)
 
 - State is a plain dict (BuildState). Each node returns only the keys it changes.
 - The checkpointer saves state to Postgres (schema "langgraph") after every node,
@@ -29,7 +33,9 @@ from app.coder import *
 from app.config import *
 from app.logs import *
 from app.reasoner import *
+from app.merge import *
 from app.sandbox_client import *
+from app.specialists import *
 
 __all__ = ["open_workflow", "close_workflow", "start_build", "resume_build", "build_state"]
 
@@ -43,8 +49,13 @@ class BuildState(typing.TypedDict, total=False):
     revision: int             # how many times the coder has written the code
     sandbox: dict             # latest sandbox report
     auto_fixes: int           # coder retries on sandbox failures since your last feedback
-    feedback: str | None      # your latest feedback, consumed by the next coder pass
+    feedback: str | None      # your latest feedback, consumed by the next coder pass or merge
     approved: bool
+    route: list               # parts the router picked for the latest feedback
+    prompt_edit: str | None   # specialist outputs for the current round (see app/merge.py)
+    tools_edit: str | None
+    agent_edit: str | None
+    merge_error: str | None
 
 
 def _summary(data: dict) -> dict:
@@ -119,6 +130,29 @@ async def human_review(state: BuildState):
     return {"approved": approved, "feedback": feedback, "auto_fixes": 0}
 
 
+async def route(state: BuildState):
+    parts = await route_feedback(state["feedback"], state["code"])
+    return {"route": parts, "prompt_edit": None, "tools_edit": None, "agent_edit": None, "merge_error": None}
+
+
+def specialist(name: str):
+    async def node(state: BuildState):
+        edit = await run_specialist(name, description=state["description"], code=state["code"],
+                                    feedback=state["feedback"])
+        return {f"{name}_edit": edit}
+    return node
+
+
+async def merge(state: BuildState):
+    try:
+        code = merge_edits(state["code"], prompt=state.get("prompt_edit"),
+                           tools=state.get("tools_edit"), agent=state.get("agent_edit"))
+    except MergeError as exc:
+        return {"merge_error": str(exc)}   # keep feedback: the coder will do a full rewrite with it
+    await update_run(current_run_id.get(), "running", code=code)
+    return {"code": code, "revision": state.get("revision", 0) + 1, "feedback": None, "merge_error": None}
+
+
 # ---------- routing ----------
 
 def after_check(state: BuildState) -> str:
@@ -128,20 +162,39 @@ def after_check(state: BuildState) -> str:
 
 
 def after_review(state: BuildState) -> str:
-    return END if state.get("approved") else "coder"
+    return END if state.get("approved") else "route"
+
+
+def after_route(state: BuildState) -> list[str]:
+    if state["route"] == ["rewrite"]:
+        return ["coder"]
+    return [f"{part}_specialist" for part in state["route"]]   # several = run in parallel
+
+
+def after_merge(state: BuildState) -> str:
+    return "coder" if state.get("merge_error") else "check"
+
+
+SPECIALIST_NODES = ["prompt_specialist", "tools_specialist", "agent_specialist"]
 
 
 def build_graph() -> StateGraph:
     graph = StateGraph(BuildState)
-    for name, fn in [("reasoner", reasoner), ("retrieve", retrieve), ("coder", coder),
-                     ("check", check), ("human_review", human_review)]:
+    nodes = [("reasoner", reasoner), ("retrieve", retrieve), ("coder", coder), ("check", check),
+             ("human_review", human_review), ("route", route), ("merge", merge)]
+    nodes += [(f"{name}_specialist", specialist(name)) for name in SPECIALISTS]
+    for name, fn in nodes:
         graph.add_node(name, step(name, fn))
     graph.add_edge(START, "reasoner")
     graph.add_edge("reasoner", "retrieve")
     graph.add_edge("retrieve", "coder")
     graph.add_edge("coder", "check")
     graph.add_conditional_edges("check", after_check, ["coder", "human_review"])
-    graph.add_conditional_edges("human_review", after_review, ["coder", END])
+    graph.add_conditional_edges("human_review", after_review, ["route", END])
+    graph.add_conditional_edges("route", after_route, ["coder"] + SPECIALIST_NODES)
+    for node in SPECIALIST_NODES:
+        graph.add_edge(node, "merge")   # merge runs once, after all specialists picked this round finish
+    graph.add_conditional_edges("merge", after_merge, ["coder", "check"])
     return graph
 
 

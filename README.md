@@ -3,16 +3,28 @@
 An AI agent that builds other AI agents (inspired by the original Python version of Archon).
 Everything runs in Docker with local open-weight models served by Ollama. No paid APIs.
 
-**Status: step 3.** Describe an agent; a LangGraph workflow plans it, writes it (using the current
+**Status: step 4.** Describe an agent; a LangGraph workflow plans it, writes it (using the current
 Pydantic AI docs, embedded locally), checks it in a locked-down sandbox, then pauses for your
-feedback and revises until you approve. Everything is logged to Postgres.
+feedback. Feedback goes to specialist agents that revise only the parts it touches, until you
+approve. Everything is logged to Postgres.
 
 ```
 START -> reasoner -> retrieve -> coder -> check --+-- failed, retries left --> coder
                                                    +-- otherwise --> human_review
 human_review (waits for you) --+-- approved --> END
-                               +-- feedback --> coder
+                               +-- feedback --> route
+route --+-- "rewrite" --> coder
+        +-- prompt / tools / agent specialists (only those needed, in parallel)
+              --> merge --+-- merged --> check
+                          +-- couldn't merge --> coder
 ```
+
+**Specialists (step 4).** The router (a short model call) decides which parts your feedback is
+about. Each specialist sees only its part of the file and returns only that part, which is
+much less to generate than a full rewrite (on CPU a revision took ~3.5 min instead of ~7-15).
+`merge.py` splices the parts back in without a model call. It applies only definitions that
+actually changed, whichever specialist wrote them, so a specialist echoing unchanged code can't
+undo another's fix. Anything it can't merge falls back to a full rewrite by the coder.
 
 ## Layout
 
@@ -34,6 +46,8 @@ api/
     prompts.py  all agent prompts, plus exact field lists for free APIs
     reasoner.py the planning agent
     coder.py    the coder agent, doc retrieval, search_docs tool, prompt building
+    specialists.py  feedback router + prompt/tools/agent specialists, per-specialist code views
+    merge.py    splices specialist output into the file (no model call)
     workflow.py the LangGraph graph: nodes, routing, pause/resume, Postgres checkpointer
     sandbox_client.py  sends code to the sandbox, logs the result
     ingest.py   the ingest job: download docs, chunk, embed, store (python -m app.ingest)
