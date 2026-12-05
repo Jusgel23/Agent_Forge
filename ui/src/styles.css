@@ -92,3 +92,16 @@ tr.clickable:hover { background: var(--bg); }
 .step-interrupted .step-name { color: var(--muted); text-decoration: line-through; }
 .run-panel.ok { border-left: 4px solid var(--ok); }
 .run-panel.bad { border-left: 4px solid var(--bad); }
+
+.row.tight { margin: 0; gap: 0.4rem; }
+a.button-link { display: inline-block; border: 1px solid var(--border); border-radius: 6px; color: var(--text); text-decoration: none; background: var(--panel); }
+a.button-link:hover { background: var(--bg); }
+input.question { flex: 1; min-width: 240px; font: inherit; padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; }
+
+.thinking { border-left: 4px solid #845ef7; }
+.thinking > summary { cursor: pointer; }
+.thought { border-top: 1px dashed var(--border); padding: 0.5rem 0; }
+.thought summary { cursor: pointer; }
+.thought-agent { font-weight: 600; font-size: 0.88rem; }
+.thought-text { white-space: pre-wrap; font-size: 0.85rem; line-height: 1.45; background: #f8f7fe; border: 1px solid #e5dbff; border-radius: 6px; padding: 0.6rem 0.75rem; margin-top: 0.4rem; }
+.said { margin-top: 0.4rem; }

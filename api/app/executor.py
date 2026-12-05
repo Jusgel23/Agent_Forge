@@ -1,9 +1,10 @@
 """Runs a build's latest code for real, in the sandbox (on demand, from the UI's Run button).
 
-The sandbox executes the agent's main() with network access only through the egress
-allowlist proxy. A run takes minutes on CPU, so it happens in the background; the run
-payload reports it as running until the result is logged to logs.sandbox_results.
-Each result records which revision of the code was run, e.g. "run main() (revision 2)".
+Either runs the agent's main(), or asks the agent a question you type. The sandbox
+executes it with network access only through the egress allowlist proxy. A run happens
+in the background; the run payload reports it as running until the result is logged to
+logs.sandbox_results. Each result records the revision and the question, e.g.
+"run main() (revision 2)" or "ask (revision 2): What is 100 F in Celsius?".
 """
 
 import asyncio
@@ -20,16 +21,22 @@ from app.logs import *
 __all__ = ["RUN_COMMAND", "start_execution", "execution_state"]
 
 RUN_COMMAND = "run main()"
-_running: dict = {}      # run_id -> (start time, revision), for executions in progress
+ASK_COMMAND = "ask"
+_running: dict = {}      # run_id -> (start time, revision, question), for executions in progress
 _tasks: set = set()
 
 
-async def _execute(run_id, code: str, revision: int) -> None:
+def _command(revision: int, question: str | None) -> str:
+    return f"{ASK_COMMAND} (revision {revision}): {question}" if question else f"{RUN_COMMAND} (revision {revision})"
+
+
+async def _execute(run_id, code: str, revision: int, question: str | None) -> None:
     current_run_id.set(run_id)
     try:
         async with httpx.AsyncClient(timeout=None, proxy=settings.sandbox_proxy) as client:   # sandbox enforces its own limit
             response = await client.post(f"{settings.sandbox_url}/run", json={
                 "code": code,
+                "question": question,
                 "agent_model": settings.agent_model,
                 "api_key": settings.agent_run_api_key or settings.anthropic_api_key,
             })
@@ -39,17 +46,17 @@ async def _execute(run_id, code: str, revision: int) -> None:
         result = {"exit_code": None, "stdout": "", "stderr": f"Could not run in the sandbox: {exc!r}",
                   "duration_ms": None}
         await log_error("executor", exc)
-    await log_sandbox_result(command=f"{RUN_COMMAND} (revision {revision})", exit_code=result["exit_code"],
+    await log_sandbox_result(command=_command(revision, question), exit_code=result["exit_code"],
                              stdout=result["stdout"], stderr=result["stderr"], duration_ms=result["duration_ms"])
     _running.pop(str(run_id), None)
 
 
-def start_execution(run_id, code: str, revision: int) -> bool:
+def start_execution(run_id, code: str, revision: int, question: str | None = None) -> bool:
     """Start running the code. False if this run is already executing."""
     if str(run_id) in _running:
         return False
-    _running[str(run_id)] = (datetime.datetime.now(datetime.timezone.utc), revision)
-    task = asyncio.create_task(_execute(run_id, code, revision))
+    _running[str(run_id)] = (datetime.datetime.now(datetime.timezone.utc), revision, question)
+    task = asyncio.create_task(_execute(run_id, code, revision, question))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return True
@@ -58,15 +65,18 @@ def start_execution(run_id, code: str, revision: int) -> bool:
 async def execution_state(run_id) -> dict | None:
     """In progress, the latest finished run, or None if the code was never run."""
     if str(run_id) in _running:
-        started_at, revision = _running[str(run_id)]
-        return {"state": "running", "started_at": started_at, "revision": revision}
+        started_at, revision, question = _running[str(run_id)]
+        return {"state": "running", "started_at": started_at, "revision": revision, "question": question}
     async with pool.connection() as conn:
         cursor = conn.cursor(row_factory=dict_row)
         await cursor.execute(
             """SELECT command, created_at, exit_code, stdout, stderr, duration_ms FROM logs.sandbox_results
-               WHERE run_id = %s AND command LIKE %s ORDER BY id DESC LIMIT 1""", (run_id, f"{RUN_COMMAND}%"))
+               WHERE run_id = %s AND (command LIKE %s OR command LIKE %s) ORDER BY id DESC LIMIT 1""",
+            (run_id, f"{RUN_COMMAND}%", f"{ASK_COMMAND} (%"))
         row = await cursor.fetchone()
     if not row:
         return None
-    match = re.search(r"revision (\d+)", row.pop("command"))
-    return {"state": "done", "revision": int(match.group(1)) if match else None, **row}
+    command = row.pop("command")
+    match = re.search(r"revision (\d+)\)(?:: (.*))?", command, re.S)
+    return {"state": "done", "revision": int(match.group(1)) if match else None,
+            "question": match.group(2) if match else None, **row}

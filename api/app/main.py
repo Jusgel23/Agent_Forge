@@ -8,7 +8,8 @@
   GET  /runs/{id}/logs       everything logged for the run (for the log viewer)
   GET  /model_calls/{id}     one model call, including its full prompt
   POST /runs/{id}/feedback   approve, or send feedback for another revision
-  POST /runs/{id}/execute    run the latest code for real in the sandbox (takes minutes on CPU)
+  POST /runs/{id}/execute    run the latest code for real in the sandbox ({"question": "..."} to ask it something)
+  GET  /runs/{id}/export     download the latest code as a zip (agent.py, requirements.txt, README.md)
   POST /runs/{id}/retry      re-run a failed build from the step that failed
   GET  /health               liveness check
 
@@ -29,6 +30,7 @@ from pydantic import *
 from app.config import *
 from app.db import *
 from app.executor import *
+from app.export import *
 from app.logs import *
 from app.workflow import *
 
@@ -85,6 +87,8 @@ async def run_payload(run_id) -> dict | None:
         "finished_at": run["finished_at"],
         **await build_state(run_id),
         "execution": await execution_state(run_id),
+        "cost_usd": run["cost_usd"],
+        "thinking": run["thinking"],
         "steps": run["steps"],
         "timeline": run["timeline"],
     }
@@ -153,14 +157,35 @@ async def send_feedback(run_id: uuid.UUID, req: FeedbackRequest):
     return {"run_id": run_id, "status": "running" if not req.approved else "finishing"}
 
 
+class ExecuteRequest(BaseModel):
+    question: str = Field("", description="Ask the agent this instead of running its main(). Empty = run main().",
+                          examples=["What are good comedy shows to watch?"])
+
+
 @app.post("/runs/{run_id}/execute")
-async def execute_run(run_id: uuid.UUID):
+async def execute_run(run_id: uuid.UUID, req: ExecuteRequest | None = None):
     state = await build_state(run_id)
     if not state.get("code"):
         raise HTTPException(status_code=409, detail="this run has no code yet")
-    if not start_execution(run_id, state["code"], state.get("revision", 0)):
+    question = (req.question.strip() if req else "") or None
+    if not start_execution(run_id, state["code"], state.get("revision", 0), question):
         raise HTTPException(status_code=409, detail="already running")
-    return {"run_id": run_id, "execution": "running"}
+    return {"run_id": run_id, "execution": "running", "question": question}
+
+
+@app.get("/runs/{run_id}/export")
+async def export_run(run_id: uuid.UUID):
+    """Download the build's latest code as a zip: agent.py, requirements.txt, README.md."""
+    run = await get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    state = await build_state(run_id)
+    if not state.get("code"):
+        raise HTTPException(status_code=409, detail="this run has no code yet")
+    data = export_zip(description=run["description"], code=state["code"], model_output=run["output"],
+                      revision=state.get("revision", 0))
+    return Response(data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{export_filename(run["description"])}"'})
 
 
 @app.post("/runs/{run_id}/retry")

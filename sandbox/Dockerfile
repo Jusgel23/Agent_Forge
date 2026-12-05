@@ -10,7 +10,7 @@ ENV PYTHONUNBUFFERED=1 \
 COPY requirements.txt /app/requirements.txt
 RUN pip install -r /app/requirements.txt
 
-COPY server.py check.py /app/
+COPY server.py check.py ask.py /app/
 
 USER 65534:65534
 EXPOSE 8080

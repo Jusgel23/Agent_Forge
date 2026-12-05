@@ -27,7 +27,8 @@ export default function LogsView({ runId }) {
 
       <LogTable title="Model calls" rows={logs.model_calls}
         columns={[["agent", "Agent"], ["model", "Model"], ["latency_ms", "Time", ms],
-                  ["input_tokens", "Tokens in"], ["output_tokens", "Tokens out"], ["error", "Error"]]}
+                  ["input_tokens", "Tokens in"], ["output_tokens", "Tokens out"],
+                  ["cost_usd", "Cost (est.)", (v) => (v == null ? "" : `$${v.toFixed(4)}`)], ["error", "Error"]]}
         detail={(r) => <ModelCallDetail call={r} />} />
 
       <LogTable title="Tool calls" rows={logs.tool_calls}
@@ -84,6 +85,12 @@ function ModelCallDetail({ call }) {
   const [full, setFull] = useState(null);
   return (
     <div>
+      {call.thinking && (
+        <>
+          <div className="muted small">Thinking (summary)</div>
+          <div className="thought-text">{call.thinking}</div>
+        </>
+      )}
       <div className="muted small">Response</div>
       <pre className="log-pre">{call.response_text || "(no text)"}</pre>
       {full ? (

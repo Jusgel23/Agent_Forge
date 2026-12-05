@@ -60,7 +60,9 @@ def _summary(run: dict) -> dict:
         "code": run.get("code"),
         "sandbox_check": {"passed": sandbox.get("ok"), "stage": sandbox.get("stage"),
                           "errors": sandbox.get("errors")} if sandbox else None,
+        "cost_usd_estimate": run.get("cost_usd"),
         "last_run": {"state": execution.get("state"), "revision": execution.get("revision"),
+                     "question": execution.get("question"),
                      "exit_code": execution.get("exit_code"), "output": execution.get("stdout"),
                      "errors": (execution.get("stderr") or "")[-3000:] or None} if execution else None,
         "next": _next_hint(run),
@@ -166,7 +168,7 @@ async def approve(run_id: str) -> dict:
 
 
 @server.tool()
-async def run_agent(run_id: str, wait: bool = True) -> dict:
+async def run_agent(run_id: str, question: str = "", wait: bool = True) -> dict:
     """Run a build's latest code for real in the sandbox and return its output or crash.
 
     The agent calls Claude and its tools' APIs; network access is limited to the sites on
@@ -174,9 +176,11 @@ async def run_agent(run_id: str, wait: bool = True) -> dict:
 
     Args:
         run_id: The build to run.
+        question: Ask the agent this (for example an edge case to test). Empty runs the
+            agent's own main() with its built-in example question.
         wait: Wait (up to a few minutes) for the result.
     """
-    await _api("POST", f"/runs/{run_id}/execute")
+    await _api("POST", f"/runs/{run_id}/execute", json={"question": question})
     if not wait:
         return {"run_id": run_id, "next": "Call get_build; last_run shows the result when it finishes."}
     return _summary(await _wait_for_execution(run_id))

@@ -38,6 +38,7 @@ egress/                   allowlist proxy (tinyproxy): the sandbox's only way ou
 db/init/01_schema.sql     pgvector + the "logs" schema (runs once, on first start)
 db/init/02_docs.sql       docs.chunks: doc text + embeddings
 db/init/03_langgraph.sql  schema for LangGraph's saved workflow state
+db/init/04_embed_model.sql, 05_thinking_cost.sql  later schema additions
 sandbox/                  checker container: server.py (HTTP) + check.py (syntax, names, import, structure)
 mcp/                      MCP server (server.py): Agent Forge as tools for Claude Code / Claude Desktop
 ui/                       React (Vite) app, built to static files and served by nginx (nginx.conf
@@ -58,6 +59,7 @@ api/
     sandbox_client.py  sends code to the sandbox for checking, logs the result
     executor.py runs a build's code for real in the sandbox (Run button), logs the result
     allowlist.py tells the agents which sites a run can reach (reads egress/allowlist)
+    export.py   builds the download zip (agent.py, requirements.txt, README.md)
     ingest.py   the ingest job: download docs, chunk, embed, store (python -m app.ingest)
     embeddings.py  text -> vectors (fastembed, in-process; model baked into the image)
     docs_search.py similarity search over docs.chunks
@@ -84,10 +86,15 @@ Then open **http://localhost:3000**:
    it happens, with timings. The plan, the code and the sandbox result fill in as they're ready.
 3. When it says **needs review**, type what to change and click **Send feedback**, or click **Approve**.
    Specific instructions work best ("in get_weather, also return X").
-4. **Try it** runs the agent's `main()` for real in the sandbox and shows its output or crash.
-   If it crashed, **Use as feedback** turns the error into feedback for the next revision.
-5. Approved builds can be reopened with more feedback; failed builds can be retried from the failed step.
-6. The **Logs** tab shows everything recorded for the run: steps, model calls (with full prompts),
+4. **Try it** runs the agent for real in the sandbox: leave the box empty to run its `main()`, or
+   type a question (try edge cases: "a city that doesn't exist") to ask the agent that instead.
+   If it crashes, **Use as feedback** turns the error into feedback for the next revision.
+5. **Thinking** shows Claude's summarized reasoning for every model call (planner, coder,
+   specialists), with time, tokens and estimated cost. The header shows the build's total cost so far.
+6. **Download .zip** (on the Code panel) exports `agent.py`, `requirements.txt` and a README, ready
+   to run outside Agent Forge.
+7. Approved builds can be reopened with more feedback; failed builds can be retried from the failed step.
+8. The **Logs** tab shows everything recorded for the run: steps, model calls (with full prompts),
    tool calls, sandbox checks, feedback and errors.
 
 The same API is at http://localhost:8000/docs (`POST /runs`, `GET /runs/{id}`, `GET /runs/{id}/events`
@@ -119,7 +126,7 @@ Then ask Claude Code things like *"use agent-forge to build an agent that ..."*.
 | `create_agent(description)` | Plan, write and check a new agent; waits for the first version |
 | `get_build(run_id)` / `list_builds()` | Status, plan, code, sandbox check, last run |
 | `send_feedback(run_id, feedback)` | Revise (also reopens approved builds); waits for the new revision |
-| `run_agent(run_id)` | Run the latest code for real in the sandbox; returns output or crash |
+| `run_agent(run_id, question?)` | Run the latest code for real (or ask it a question); returns output or crash |
 | `approve(run_id)` / `retry_build(run_id)` | Finish a build / continue a failed one |
 
 It's a thin layer over the api, like the UI, so everything is logged the same way and builds
@@ -148,7 +155,8 @@ docker compose exec db psql -U forge
 ```sql
 SELECT run_id, status, started_at, finished_at, left(description, 60) FROM logs.runs ORDER BY started_at DESC;
 SELECT * FROM logs.timeline WHERE run_id = '<id>' ORDER BY at;          -- everything in one build, in order
-SELECT agent, model, latency_ms, input_tokens, output_tokens, response_text FROM logs.model_calls WHERE run_id = '<id>';
+SELECT agent, model, latency_ms, input_tokens, output_tokens, cost_usd, thinking FROM logs.model_calls WHERE run_id = '<id>';
+SELECT sum(cost_usd) FROM logs.model_calls WHERE created_at > now() - interval '1 day';   -- spend today (est.)
 SELECT tool, args, result FROM logs.tool_calls WHERE run_id = '<id>';      -- what docs it retrieved
 SELECT node, status, started_at, finished_at FROM logs.graph_steps WHERE run_id = '<id>' ORDER BY id;
 SELECT exit_code, stderr FROM logs.sandbox_results WHERE run_id = '<id>';   -- sandbox checks

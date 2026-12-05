@@ -114,15 +114,18 @@ async def close_open_steps(run_id) -> None:
 
 
 async def log_model_call(*, agent: str, model: str, prompt=None, response=None, response_text=None,
-                         latency_ms=None, input_tokens=None, output_tokens=None, error=None) -> None:
+                         thinking=None, cost_usd=None, latency_ms=None, input_tokens=None,
+                         output_tokens=None, error=None) -> None:
     await _write(
         """INSERT INTO logs.model_calls
-             (run_id, agent, model, prompt, response, response_text, latency_ms, input_tokens, output_tokens, error)
+             (run_id, agent, model, prompt, response, response_text, thinking, cost_usd,
+              latency_ms, input_tokens, output_tokens, error)
            VALUES (%(run_id)s, %(agent)s, %(model)s, %(prompt)s, %(response)s, %(response_text)s,
-                   %(latency_ms)s, %(input_tokens)s, %(output_tokens)s, %(error)s)""",
+                   %(thinking)s, %(cost_usd)s, %(latency_ms)s, %(input_tokens)s, %(output_tokens)s, %(error)s)""",
         {
             "run_id": current_run_id.get(), "agent": agent, "model": model,
             "prompt": _json(prompt), "response": _json(response), "response_text": response_text,
+            "thinking": thinking, "cost_usd": cost_usd,
             "latency_ms": latency_ms, "input_tokens": input_tokens, "output_tokens": output_tokens,
             "error": error,
         },
@@ -182,7 +185,14 @@ async def get_run(run_id) -> dict | None:
             """SELECT id, node, status, started_at, finished_at FROM logs.graph_steps
                WHERE run_id = %s ORDER BY id""", (run_id,)
         )).fetchall()
-    return {**run, "timeline": timeline, "steps": steps}
+        # What each model call thought and said (short), for the UI's Thinking panel
+        thinking = await (await cursor.execute(
+            """SELECT id, created_at, agent, latency_ms, input_tokens, output_tokens,
+                      cost_usd::float8 AS cost_usd, thinking, left(response_text, 600) AS said, error
+               FROM logs.model_calls WHERE run_id = %s ORDER BY id""", (run_id,)
+        )).fetchall()
+    total = sum(t["cost_usd"] or 0 for t in thinking)
+    return {**run, "timeline": timeline, "steps": steps, "thinking": thinking, "cost_usd": round(total, 4)}
 
 
 async def run_ids_with_status(status: str) -> list:
@@ -206,7 +216,7 @@ async def list_runs(limit: int = 50) -> list[dict]:
 _RUN_LOG_QUERIES = {
     "graph_steps": "SELECT id, node, status, started_at, finished_at, input, output FROM logs.graph_steps",
     "model_calls": """SELECT id, created_at, agent, model, latency_ms, input_tokens, output_tokens,
-                             response_text, error FROM logs.model_calls""",
+                             cost_usd::float8 AS cost_usd, thinking, response_text, error FROM logs.model_calls""",
     "tool_calls": "SELECT id, created_at, agent, tool, args, result, latency_ms, error FROM logs.tool_calls",
     "sandbox_results": "SELECT id, created_at, command, exit_code, stdout, stderr, duration_ms FROM logs.sandbox_results",
     "feedback": "SELECT id, created_at, feedback, approved FROM logs.feedback",

@@ -20,7 +20,9 @@ export const api = {
   startRun: (description) => request("/runs", { method: "POST", body: JSON.stringify({ description }) }),
   sendFeedback: (runId, approved, feedback = "") =>
     request(`/runs/${runId}/feedback`, { method: "POST", body: JSON.stringify({ approved, feedback }) }),
-  executeRun: (runId) => request(`/runs/${runId}/execute`, { method: "POST" }),
+  executeRun: (runId, question = "") =>
+    request(`/runs/${runId}/execute`, { method: "POST", body: JSON.stringify({ question }) }),
+  exportUrl: (runId) => `/api/runs/${runId}/export`,
   retryRun: (runId) => request(`/runs/${runId}/retry`, { method: "POST" }),
   runLogs: (runId) => request(`/runs/${runId}/logs`),
   modelCall: (id) => request(`/model_calls/${id}`),

@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api.js";
 import { CopyButton, StatusBadge, duration, useTick } from "./shared.jsx";
+import ThinkingPanel from "./Thinking.jsx";
 
 const STEP_LABELS = {
   reasoner: "Planning",
@@ -44,6 +45,11 @@ export default function RunView({ runId, onChange }) {
         <div className="row">
           <StatusBadge status={run.status} />
           <span className="muted small">revision {run.revision} · started {new Date(run.started_at).toLocaleString()}</span>
+          {run.cost_usd > 0 && (
+            <span className="muted small" title="Estimated from token counts × list price. Runs of the built agent (Try it) are not included.">
+              · ≈ ${run.cost_usd.toFixed(run.cost_usd < 0.1 ? 3 : 2)} so far
+            </span>
+          )}
         </div>
       </header>
 
@@ -73,9 +79,18 @@ export default function RunView({ runId, onChange }) {
                                  currentRevision={run.revision}
                                  onUseAsFeedback={run.waiting_for_feedback || run.status === "approved" ? setDraft : null} />}
 
+          {run.thinking?.length > 0 && <ThinkingPanel calls={run.thinking} live={run.status === "running"} />}
+
           {run.code && (
             <div className="panel">
-              <div className="panel-head"><h3>Code</h3><CopyButton text={run.code} /></div>
+              <div className="panel-head">
+                <h3>Code</h3>
+                <div className="row tight">
+                  <CopyButton text={run.code} />
+                  <a className="small-btn button-link" href={api.exportUrl(runId)}
+                     title="agent.py + requirements.txt + README.md">Download .zip</a>
+                </div>
+              </div>
               <pre className="code">{run.code}</pre>
             </div>
           )}
@@ -100,14 +115,14 @@ function Steps({ steps }) {
   if (!steps.length) return <p className="muted small">Starting…</p>;
   return (
     <ol className="steps">
-      {steps.map((step) => (
+      {steps.map((step, i) => (
         <li key={step.id} className={`step step-${step.status}`}>
           <span className="step-icon">{
             { running: "⏳", done: "✓", failed: "✗", waiting_for_feedback: "⏸", interrupted: "↻" }[step.status] ?? "•"
           }</span>
           <span className="step-name">{STEP_LABELS[step.node] ?? step.node}</span>
           <span className="muted small">
-            {step.status === "waiting_for_feedback" ? (step.finished_at ? "paused" : "waiting") : step.status === "interrupted" ? "restarted" : duration(step.started_at, step.finished_at)}
+            {step.status === "waiting_for_feedback" ? (i === steps.length - 1 ? "waiting" : "paused") : step.status === "interrupted" ? "restarted" : duration(step.started_at, step.finished_at)}
           </span>
         </li>
       ))}
@@ -190,15 +205,16 @@ function crashFeedback(stderr) {
 
 function RunPanel({ runId, execution, buildBusy, currentRevision, onUseAsFeedback }) {
   const [error, setError] = useState(null);
+  const [question, setQuestion] = useState("");
   const running = execution?.state === "running";
   const crashed = execution?.state === "done" && execution.exit_code !== 0;
   // The last run was of the code you have now (so running again would repeat it)
   const sameCode = execution?.state === "done" && execution.revision === currentRevision;
 
-  const start = async () => {
+  const start = async (q) => {
     setError(null);
     try {
-      await api.executeRun(runId);
+      await api.executeRun(runId, q);
     } catch (e) {
       setError(e.message);
     }
@@ -208,11 +224,17 @@ function RunPanel({ runId, execution, buildBusy, currentRevision, onUseAsFeedbac
     <div className={`panel run-panel ${execution?.state === "done" ? (execution.exit_code === 0 ? "ok" : "bad") : ""}`}>
       <div className="panel-head">
         <h3>Try it</h3>
-        <button className="primary" disabled={running || buildBusy} onClick={start}>
-          {running ? "Running…" : sameCode ? `Run revision ${currentRevision} again` : `Run revision ${currentRevision}`}
+        <span className="muted small">revision {currentRevision}</span>
+      </div>
+      <div className="row">
+        <input className="question" value={question} onChange={(e) => setQuestion(e.target.value)}
+               placeholder="Ask it something (try an edge case), or leave empty to run its main()"
+               onKeyDown={(e) => e.key === "Enter" && question.trim() && !running && !buildBusy && start(question.trim())} />
+        <button className="primary" disabled={running || buildBusy} onClick={() => start(question.trim())}>
+          {running ? "Running…" : question.trim() ? "Ask" : "Run main()"}
         </button>
       </div>
-      {crashed && sameCode && (
+      {crashed && sameCode && !execution.question && (
         <p className="notice bad small">
           This is the code that crashed. Running it again will give the same result: send feedback
           first (the button below fills it in) to get a new revision, then run that.
@@ -223,13 +245,19 @@ function RunPanel({ runId, execution, buildBusy, currentRevision, onUseAsFeedbac
       )}
       {!execution && !running && (
         <p className="muted small">
-          Runs the agent for real in the sandbox: it calls the model and its tools' APIs.
-          Only sites in egress/allowlist are reachable. Takes a few minutes on CPU.
+          Runs the agent for real in the sandbox: it calls Claude and its tools' APIs. Only sites in
+          egress/allowlist are reachable. Usually takes a few seconds.
         </p>
       )}
-      {running && <p className="muted small">Running revision {execution.revision} for {duration(execution.started_at)}…</p>}
+      {running && (
+        <p className="muted small">
+          {execution.question ? `Asking revision ${execution.revision}: “${execution.question}”` : `Running revision ${execution.revision}`}
+          {" "}for {duration(execution.started_at)}…
+        </p>
+      )}
       {execution?.state === "done" && (
         <>
+          {execution.question && <p className="small"><span className="muted">Asked:</span> “{execution.question}”</p>}
           <p className="small">
             {execution.exit_code === 0 ? "Finished" : execution.exit_code == null ? "Did not finish" : `Crashed (exit code ${execution.exit_code})`}
             {execution.duration_ms != null && ` in ${duration(0, execution.duration_ms)}`}

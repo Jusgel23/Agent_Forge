@@ -1,7 +1,7 @@
 """Sandbox server. The only way code gets into this container.
 
   POST /check  {"code": "..."}                     -> check report (JSON). Offline.
-  POST /run    {"code", "agent_model", "api_key"}    -> actually runs the agent's main()
+  POST /run    {"code", "agent_model", "api_key", "question"?}  -> runs main(), or asks the agent the question
   GET  /health                                     -> {"status": "ok"}
 
 Each request writes the code to a fresh temp folder and runs it in a separate process
@@ -69,9 +69,9 @@ def run_check(code: str) -> dict:
             "duration_ms": duration_ms}
 
 
-def run_agent(code: str, agent_model: str, api_key: str) -> dict:
-    """Run the file as a script (so main() runs), with network access only via the proxy.
-    The API key is passed per run and never stored here."""
+def run_agent(code: str, agent_model: str, api_key: str, question: str | None = None) -> dict:
+    """Run the file as a script (so main() runs), or ask its agent `question` instead.
+    Network access only via the proxy. The API key is passed per run and never stored here."""
     env = {
         **CHILD_ENV,
         "ANTHROPIC_API_KEY": api_key,
@@ -86,7 +86,9 @@ def run_agent(code: str, agent_model: str, api_key: str) -> dict:
             f.write(code)
         started = time.perf_counter()
         try:
-            proc = subprocess.run([sys.executable, "-I", code_path], capture_output=True, text=True,
+            command = ([sys.executable, "-I", "/app/ask.py", code_path, question] if question
+                       else [sys.executable, "-I", code_path])
+            proc = subprocess.run(command, capture_output=True, text=True,
                                   timeout=RUN_TIMEOUT_S, cwd=folder, env=env)
             exit_code, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
         except subprocess.TimeoutExpired as exc:
@@ -118,7 +120,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/check":
             self._send(200, run_check(code))
         else:
-            self._send(200, run_agent(code, body.get("agent_model") or "claude-opus-5-5", body.get("api_key") or ""))
+            self._send(200, run_agent(code, body.get("agent_model") or "claude-opus-5-5", body.get("api_key") or "",
+                                      (body.get("question") or "").strip() or None))
 
     def _send(self, status: int, body: dict):
         data = json.dumps(body).encode()

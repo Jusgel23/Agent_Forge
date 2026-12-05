@@ -15,7 +15,7 @@ from pydantic_ai.providers.anthropic import *
 from app.config import *
 from app.logs import *
 
-__all__ = ["LoggedModel", "chat_model", "model_settings"]
+__all__ = ["LoggedModel", "chat_model", "model_settings", "estimate_cost"]
 
 
 class LoggedModel(WrapperModel):
@@ -34,17 +34,33 @@ class LoggedModel(WrapperModel):
                 latency_ms=int((time.perf_counter() - started) * 1000), error=repr(exc),
             )
             raise
+        thinking = "\n\n".join(p.content for p in response.parts if isinstance(p, ThinkingPart) and p.content)
         await log_model_call(
             agent=self.agent_name,
             model=response.model_name or self.model_name,
             prompt=prompt,
             response=ModelMessagesTypeAdapter.dump_python([response], mode="json"),
             response_text=response.text,
+            thinking=thinking or None,
+            cost_usd=estimate_cost(self.model_name, response.usage),
             latency_ms=int((time.perf_counter() - started) * 1000),
             input_tokens=response.usage.input_tokens,
             output_tokens=response.usage.output_tokens,
         )
         return response
+
+
+def estimate_cost(model: str, usage) -> float | None:
+    """Rough USD cost of one call: uncached input + cache reads (a tenth of input price)
+    + output (which includes thinking tokens). None for models without a price."""
+    prices = next((p for name, p in settings.model_prices.items() if model.endswith(name)), None)
+    if prices is None:
+        return None
+    input_price, output_price = prices
+    cache_read = getattr(usage, "cache_read_tokens", 0) or 0
+    uncached = max((usage.input_tokens or 0) - cache_read, 0)
+    return round((uncached * input_price + cache_read * input_price / 10
+                  + (usage.output_tokens or 0) * output_price) / 1_000_000, 6)
 
 
 def chat_model(agent_name: str) -> LoggedModel:
@@ -65,7 +81,9 @@ def model_settings(effort: str = "high") -> dict:
     return {
         "max_tokens": 16000,
         "timeout": settings.model_timeout_s,
-        "anthropic_thinking": {"type": "adaptive"},
+        # "summarized": return a readable summary of the thinking (the default returns empty
+        # thinking blocks). Same tokens billed either way; shown in the UI and logs.
+        "anthropic_thinking": {"type": "adaptive", "display": "summarized"},
         "anthropic_effort": effort,
         "anthropic_betas": ["server-side-fallback-2026-07-01"],
         "extra_body": {"fallbacks": "default"},

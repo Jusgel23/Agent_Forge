@@ -16,6 +16,14 @@ class Settings(BaseSettings):
     agent_run_api_key: str = ""
     model_timeout_s: float = 600
 
+    # USD per million tokens (input, output), for the cost estimates in the UI. Cache
+    # reads bill at a tenth of input. Update if prices change.
+    model_prices: dict = {
+        "claude-opus-5-5": (4.00, 20.00),
+        "claude-sonnet-5-5": (2.00, 10.00),
+        "claude-haiku-5-5": (0.10, 0.50),
+    }
+
     # Embeddings for docs search.
     #   fastembed: runs inside this container (ONNX on CPU); the model is baked into the image.
     #   ollama:    the older setup, served by the ollama container.
