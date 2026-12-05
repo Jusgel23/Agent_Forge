@@ -1,6 +1,6 @@
 # Agent Forge: the whole stack. `docker compose up -d --build` brings it all up.
 #
-# Services: db, ollama, model-pull, ingest, sandbox, egress, api, ui
+# Services: db, ollama, model-pull, ingest, sandbox, egress, sandbox-gateway, api, ui, mcp
 # Open the UI at http://localhost:3000 (the api's own docs are at http://localhost:8000/docs)
 #
 # GPU: this file runs Ollama on CPU. If you have an NVIDIA GPU, add the overlay:
@@ -140,6 +140,22 @@ services:
       - "127.0.0.1:3000:80"
     depends_on:
       - api
+
+  # MCP server: lets Claude Code / Claude Desktop use Agent Forge (build, review, run agents).
+  # A thin layer over the api, like the UI. Add it to Claude Code with:
+  #   claude mcp add --transport http agent-forge http://localhost:8100/mcp
+  mcp:
+    build: ./mcp
+    environment:
+      API_URL: http://api:8000
+    ports:
+      - "127.0.0.1:8100:8100"
+    depends_on:
+      - api
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
 
   # Allowlist proxy: the sandbox's only way out, used only when you click Run.
   # Forwards to hosts listed in egress/allowlist (plus Ollama), refuses everything else.

@@ -4,7 +4,7 @@ An AI agent that builds other AI agents (inspired by the original Python version
 Everything runs in Docker. The agents use Claude (Anthropic API); docs search uses a small local
 embedding model served by Ollama.
 
-**Status: step 5a (web UI) + Claude.** Describe an agent; a LangGraph workflow plans it, writes it
+**Status: all 5 steps done (web UI, MCP server) on Claude.** Describe an agent; a LangGraph workflow plans it, writes it
 (using the current Pydantic AI docs), checks it in a locked-down sandbox, then pauses for your
 feedback. You can **run the agent for real** in the sandbox. Feedback goes to specialist agents
 that revise only the parts it touches, until you approve. Everything is logged to Postgres.
@@ -40,6 +40,7 @@ db/init/01_schema.sql     pgvector + the "logs" schema (runs once, on first star
 db/init/02_docs.sql       docs.chunks: doc text + embeddings
 db/init/03_langgraph.sql  schema for LangGraph's saved workflow state
 sandbox/                  checker container: server.py (HTTP) + check.py (syntax, names, import, structure)
+mcp/                      MCP server (server.py): Agent Forge as tools for Claude Code / Claude Desktop
 ui/                       React (Vite) app, built to static files and served by nginx (nginx.conf
                           forwards /api/* to the api). src/: App, RunView (live build), LogsView, NewBuild
 api/
@@ -103,6 +104,27 @@ async `main()` exist, no empty `output_type=BaseModel`. **Run** executes the age
 network access only through the egress proxy: the Claude API plus the sites in `egress/allowlist`
 (edit it, then `docker compose up -d --build egress` to allow more). The sandbox can't reach the db,
 the api or anything else; the api reaches the sandbox only through `sandbox-gateway`.
+
+## Use it from Claude Code (MCP)
+
+The `mcp` service exposes Agent Forge as MCP tools at http://localhost:8100/mcp. Add it once:
+
+```powershell
+claude mcp add --transport http agent-forge http://localhost:8100/mcp
+```
+
+Then ask Claude Code things like *"use agent-forge to build an agent that ..."*. Tools:
+
+| Tool | What it does |
+|---|---|
+| `create_agent(description)` | Plan, write and check a new agent; waits for the first version |
+| `get_build(run_id)` / `list_builds()` | Status, plan, code, sandbox check, last run |
+| `send_feedback(run_id, feedback)` | Revise (also reopens approved builds); waits for the new revision |
+| `run_agent(run_id)` | Run the latest code for real in the sandbox; returns output or crash |
+| `approve(run_id)` / `retry_build(run_id)` | Finish a build / continue a failed one |
+
+It's a thin layer over the api, like the UI, so everything is logged the same way and builds
+show up in the web UI too.
 
 ## Docs (RAG)
 

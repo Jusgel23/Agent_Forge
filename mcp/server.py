@@ -1,0 +1,207 @@
+"""Agent Forge MCP server (step 5b).
+
+Lets MCP clients (Claude Code, Claude Desktop, ...) use Agent Forge: build an agent from
+a description, review it, send feedback, approve it, and run it for real.
+
+It is a thin layer over the api (http://api:8000), exactly like the web UI: it holds no
+state of its own, and everything it does is logged by the api in Postgres.
+
+Served over Streamable HTTP at http://localhost:8100/mcp. Add it to Claude Code with:
+    claude mcp add --transport http agent-forge http://localhost:8100/mcp
+"""
+
+import asyncio
+import os
+import time
+
+import httpx
+from mcp.server.mcpserver import *
+from mcp.server.transport_security import *
+
+API_URL = os.getenv("API_URL", "http://api:8000")
+WAIT_LIMIT_S = int(os.getenv("WAIT_LIMIT_S", "240"))   # how long a tool waits before returning "still working"
+PAUSED = {"awaiting_feedback", "approved", "failed", "interrupted"}
+
+server = MCPServer(
+    name="agent-forge",
+    instructions=(
+        "Agent Forge builds Pydantic AI agents from a plain-English description, checks them in a "
+        "sandbox, and can run them for real. Typical flow: create_agent -> read the plan and code -> "
+        "send_feedback (repeat as needed) -> run_agent to try it -> approve. Builds take about a "
+        "minute. Specific feedback works best (\"in get_weather, also return the wind speed\")."
+    ),
+)
+
+
+# ---------- talking to the api ----------
+
+async def _api(method: str, path: str, **kwargs) -> dict | list:
+    async with httpx.AsyncClient(base_url=API_URL, timeout=60) as client:
+        response = await client.request(method, path, **kwargs)
+        if response.status_code >= 400:
+            try:
+                detail = response.json().get("detail", response.text)
+            except ValueError:
+                detail = response.text
+            raise ValueError(f"Agent Forge API error {response.status_code}: {detail}")
+        return response.json()
+
+
+def _summary(run: dict) -> dict:
+    """The parts of a build an MCP client needs, without the long timeline."""
+    sandbox = run.get("sandbox") or {}
+    execution = run.get("execution") or {}
+    return {
+        "run_id": str(run["run_id"]),
+        "status": run["status"],
+        "revision": run.get("revision"),
+        "description": run.get("description"),
+        "plan": run.get("scope"),
+        "code": run.get("code"),
+        "sandbox_check": {"passed": sandbox.get("ok"), "stage": sandbox.get("stage"),
+                          "errors": sandbox.get("errors")} if sandbox else None,
+        "last_run": {"state": execution.get("state"), "revision": execution.get("revision"),
+                     "exit_code": execution.get("exit_code"), "output": execution.get("stdout"),
+                     "errors": (execution.get("stderr") or "")[-3000:] or None} if execution else None,
+        "next": _next_hint(run),
+        "ui": f"http://localhost:3000 (open the build '{(run.get('description') or '')[:40]}')",
+    }
+
+
+def _next_hint(run: dict) -> str:
+    status = run["status"]
+    if status == "awaiting_feedback":
+        return "Review the plan and code. Then send_feedback, run_agent to try it, or approve."
+    if status == "approved":
+        return "Approved. run_agent to try it, or send_feedback to reopen it for another revision."
+    if status == "failed":
+        return "The build failed (see the UI's Logs tab). retry_build continues from the failed step."
+    if status == "running":
+        return "Still working. Call get_build again in a little while."
+    return ""
+
+
+async def _wait_until_paused(run_id: str) -> dict:
+    """Poll until the build pauses for review (or fails), up to WAIT_LIMIT_S."""
+    deadline = time.monotonic() + WAIT_LIMIT_S
+    await asyncio.sleep(2)   # give the background task a moment to start
+    while True:
+        run = await _api("GET", f"/runs/{run_id}")
+        if run["status"] in PAUSED or time.monotonic() > deadline:
+            return run
+        await asyncio.sleep(3)
+
+
+async def _wait_for_execution(run_id: str) -> dict:
+    deadline = time.monotonic() + WAIT_LIMIT_S
+    await asyncio.sleep(2)
+    while True:
+        run = await _api("GET", f"/runs/{run_id}")
+        execution = run.get("execution") or {}
+        if execution.get("state") == "done" or time.monotonic() > deadline:
+            return run
+        await asyncio.sleep(3)
+
+
+# ---------- tools ----------
+
+@server.tool()
+async def create_agent(description: str, wait: bool = True) -> dict:
+    """Build a new Pydantic AI agent from a plain-English description.
+
+    Agent Forge plans it, writes it using the current Pydantic AI docs, and checks it in a
+    sandbox, then pauses for review. Works best when the description names the data
+    source, the input and the output, e.g. "An agent that uses the TVmaze API to return
+    the 5 highest-rated shows in a genre, each with title, rating and network."
+
+    Args:
+        description: What the agent should do.
+        wait: Wait (up to a few minutes) until the first version is ready. If false,
+            returns immediately with the run_id; check it with get_build.
+    """
+    started = await _api("POST", "/runs", json={"description": description})
+    run_id = str(started["run_id"])
+    if not wait:
+        return {"run_id": run_id, "status": "running", "next": "Call get_build to see progress."}
+    return _summary(await _wait_until_paused(run_id))
+
+
+@server.tool()
+async def get_build(run_id: str) -> dict:
+    """Get a build's current status, plan, latest code, sandbox check, and last run result."""
+    return _summary(await _api("GET", f"/runs/{run_id}"))
+
+
+@server.tool()
+async def list_builds(limit: int = 10) -> list[dict]:
+    """List recent builds, newest first, with their status."""
+    runs = await _api("GET", "/runs")
+    return [{"run_id": str(r["run_id"]), "status": r["status"], "description": r["description"],
+             "started_at": r["started_at"]} for r in runs[:max(1, min(limit, 50))]]
+
+
+@server.tool()
+async def send_feedback(run_id: str, feedback: str, wait: bool = True) -> dict:
+    """Ask for changes to a build. It revises the code, re-checks it, and pauses again.
+
+    Works on builds waiting for review, and reopens approved builds. Specific
+    instructions work best ("in get_weather, also return the wind speed").
+
+    Args:
+        run_id: The build to revise.
+        feedback: What to change.
+        wait: Wait (up to a few minutes) for the new revision.
+    """
+    await _api("POST", f"/runs/{run_id}/feedback", json={"approved": False, "feedback": feedback})
+    if not wait:
+        return {"run_id": run_id, "status": "running", "next": "Call get_build to see progress."}
+    return _summary(await _wait_until_paused(run_id))
+
+
+@server.tool()
+async def approve(run_id: str) -> dict:
+    """Approve a build's current code and finish the build. It can be reopened later with send_feedback."""
+    await _api("POST", f"/runs/{run_id}/feedback", json={"approved": True, "feedback": ""})
+    return _summary(await _wait_until_paused(run_id))
+
+
+@server.tool()
+async def run_agent(run_id: str, wait: bool = True) -> dict:
+    """Run a build's latest code for real in the sandbox and return its output or crash.
+
+    The agent calls Claude and its tools' APIs; network access is limited to the sites on
+    Agent Forge's allowlist. If it crashes, pass the error to send_feedback to fix it.
+
+    Args:
+        run_id: The build to run.
+        wait: Wait (up to a few minutes) for the result.
+    """
+    await _api("POST", f"/runs/{run_id}/execute")
+    if not wait:
+        return {"run_id": run_id, "next": "Call get_build; last_run shows the result when it finishes."}
+    return _summary(await _wait_for_execution(run_id))
+
+
+@server.tool()
+async def retry_build(run_id: str, wait: bool = True) -> dict:
+    """Continue a failed build from the step that failed (for example after a model timeout)."""
+    await _api("POST", f"/runs/{run_id}/retry")
+    if not wait:
+        return {"run_id": run_id, "status": "running"}
+    return _summary(await _wait_until_paused(run_id))
+
+
+if __name__ == "__main__":
+    server.run(
+        transport="streamable-http",
+        host="0.0.0.0",
+        port=8100,
+        stateless_http=True,
+        json_response=True,
+        # The port is published on localhost only (docker-compose.yml). Accept requests
+        # addressed to it under its local names; reject anything else (DNS rebinding).
+        transport_security=TransportSecuritySettings(
+            allowed_hosts=["localhost:8100", "127.0.0.1:8100"],
+            allowed_origins=["http://localhost:8100", "http://127.0.0.1:8100"],
+        ),
+    )
