@@ -1,0 +1,12 @@
+# Optional overlay: give Ollama an NVIDIA GPU.
+# Docker Desktop on Windows only passes through NVIDIA GPUs (via WSL 2).
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

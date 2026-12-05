@@ -1,0 +1,112 @@
+# Agent Forge: the whole stack. `docker compose up -d --build` brings it all up.
+#
+# Active now (step 1): db, ollama, model-pull, api
+# Placeholders (profile "later"): ui, ingest, sandbox. They get real builds in later steps.
+#
+# GPU: this file runs Ollama on CPU. If you have an NVIDIA GPU, add the overlay:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+
+name: agent-forge
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-forge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-forge}
+      POSTGRES_DB: ${POSTGRES_DB:-forge}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      # *.sql here runs once, the first time the data volume is created.
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5432:5432"   # so you can point a SQL client at it; localhost only
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  ollama:
+    image: ollama/ollama:latest
+    environment:
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-8192}
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
+    volumes:
+      - ollama_models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # One-shot: downloads the configured models into the ollama volume, then exits.
+  # Fast after the first run because the models are already there.
+  model-pull:
+    image: ollama/ollama:latest
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      CHAT_MODEL: ${CHAT_MODEL:-qwen2.5-coder:7b}
+      EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["ollama pull \"$$CHAT_MODEL\" && ollama pull \"$$EMBED_MODEL\""]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: ./api
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
+      OLLAMA_BASE_URL: http://ollama:11434/v1
+      CHAT_MODEL: ${CHAT_MODEL:-qwen2.5-coder:7b}
+      EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
+      MODEL_TIMEOUT_S: ${MODEL_TIMEOUT_S:-1800}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      model-pull:
+        condition: service_completed_successfully
+    networks: [default, sandbox_net]
+
+  # ---- Placeholders, filled in by later steps. Not started by a plain `up`. ----
+
+  ui:            # step 5: React (Vite) app; talks only to api
+    image: nginx:alpine
+    profiles: ["later"]
+    ports:
+      - "127.0.0.1:3000:80"
+
+  ingest:        # step 2: crawls Pydantic AI + LangGraph docs, writes embeddings to db
+    image: python:3.12-slim
+    profiles: ["later"]
+    command: ["python", "-c", "print('ingest: not built yet (step 2)')"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  sandbox:       # step 3+: runs generated code. Never run generated code inside api.
+    image: python:3.12-slim
+    profiles: ["later"]
+    command: ["sleep", "infinity"]
+    networks: [sandbox_net]   # internal-only network: no internet, can't reach db or ollama
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    user: "65534:65534"       # nobody
+
+networks:
+  default: {}
+  sandbox_net:
+    internal: true
+
+volumes:
+  db_data: {}
+  ollama_models: {}
