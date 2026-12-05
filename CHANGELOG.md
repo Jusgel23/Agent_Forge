@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05 — 594f674
+**What changed:** Added the MCP server so Claude Code and Claude Desktop can build, review, run and approve agents through Agent Forge, and fixed the web UI returning "Bad Gateway" after the api container was recreated.
+**Why:** Step 5b of the brief (coding tools can call Agent Forge), plus a bug found when the user tried to create an agent.
+**Files:** `mcp/server.py`, `mcp/Dockerfile`, `docker-compose.yml`, `ui/nginx.conf`, `README.md`
+
 ## 2026-12-05 — 689e42b
 **What changed:** Added the web UI (live progress, feedback, log viewer), real agent runs in the sandbox through an allowlist proxy, resume/retry/reopen for builds, a fix that stops sandboxed code reaching the api, and moved every agent from local Ollama models to Claude Opus 5.5.
 **Why:** Step 5a, plus the goal that Agent Forge must actually run the agents it builds; local models on this CPU-only PC were too slow and couldn't make tool calls.
