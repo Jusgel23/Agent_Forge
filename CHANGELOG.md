@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05 — 99bda65
+**What changed:** Built agents can now reach any host written as a URL in their own code, allowed per run by a new token-checking egress proxy, and the planner is free to pick any keyless public API; the Try it panel shows which sites a run can reach.
+**Why:** A Calgary Flames agent couldn't get live scores because the allowlist only had four sites; the user wanted the tool to work out and allow the sites an agent needs.
+**Files:** `egress/proxy.py`, `api/app/allowlist.py`, `api/app/executor.py`, `sandbox/server.py`, `docker-compose.yml` and 9 more
+
 ## 2026-12-05 — 037271d
 **What changed:** Every Run / Ask now records a trace of what the built agent did (thinking, tool calls and results, retries, answer, tokens), shown as a timeline in the UI and returned by the MCP run_agent tool; run costs count toward the build total.
 **Why:** To see how a built agent behaves when it runs, not just its final output, and to debug crashes step by step.
