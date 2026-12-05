@@ -78,7 +78,7 @@ export default function RunView({ runId, onChange }) {
           {run.sandbox && <Sandbox sandbox={run.sandbox} />}
 
           {run.code && <RunPanel runId={runId} execution={run.execution} buildBusy={run.status === "running"}
-                                 currentRevision={run.revision}
+                                 currentRevision={run.revision} reachable={run.reachable_sites}
                                  onUseAsFeedback={run.waiting_for_feedback || run.status === "approved" ? setDraft : null} />}
 
           {run.thinking?.length > 0 && <ThinkingPanel calls={run.thinking} live={run.status === "running"} />}
@@ -205,7 +205,7 @@ function crashFeedback(stderr) {
   return text + ". Fix the cause, and catch errors inside tools so one failed call doesn't crash the agent.";
 }
 
-function RunPanel({ runId, execution, buildBusy, currentRevision, onUseAsFeedback }) {
+function RunPanel({ runId, execution, buildBusy, currentRevision, reachable, onUseAsFeedback }) {
   const [error, setError] = useState(null);
   const [question, setQuestion] = useState("");
   const running = execution?.state === "running";
@@ -245,10 +245,18 @@ function RunPanel({ runId, execution, buildBusy, currentRevision, onUseAsFeedbac
       {execution?.state === "done" && !sameCode && execution.revision != null && (
         <p className="muted small">The result below is from revision {execution.revision}. The code is now at revision {currentRevision}.</p>
       )}
+      {reachable && (
+        <p className="muted small" title="A run can reach the default sites plus every host written as a URL in this code. Everything else is blocked.">
+          Can reach:{" "}
+          {reachable.from_code?.length
+            ? reachable.from_code.map((h) => <code key={h} className="trace-tool">{h}</code>)
+            : <span>no sites from its code</span>}
+          {reachable.defaults?.length > 0 && <span> · always: {reachable.defaults.join(", ")}</span>}
+        </p>
+      )}
       {!execution && !running && (
         <p className="muted small">
-          Runs the agent for real in the sandbox: it calls Claude and its tools' APIs. Only sites in
-          egress/allowlist are reachable. Usually takes a few seconds.
+          Runs the agent for real in the sandbox: it calls Claude and its tools' APIs. Usually takes a few seconds.
         </p>
       )}
       {running && (

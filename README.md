@@ -32,9 +32,9 @@ undo another's fix. Anything it can't merge falls back to a full rewrite by the 
 ```
 docker-compose.yml        the whole stack
 .env.example              config: API key, model names; copy to .env
-egress/                   allowlist proxy (tinyproxy): the sandbox's only way out during runs.
-                          allowlist = sites a running agent may reach; gateway-allowlist = the
-                          api's one-way door into the sandbox (sandbox-gateway service)
+egress/                   egress proxy (proxy.py, stdlib Python): the sandbox's only way out during runs.
+                          allowlist = default sites; plus, per run, the hosts written in the agent's code
+gateway/                  sandbox-gateway (tinyproxy): the api's one-way door into the sandbox
 db/init/01_schema.sql     pgvector + the "logs" schema (runs once, on first start)
 db/init/02_docs.sql       docs.chunks: doc text + embeddings
 db/init/03_langgraph.sql  schema for LangGraph's saved workflow state
@@ -111,9 +111,15 @@ A first pass takes under a minute; a revision a few seconds to a minute.
 
 **Sandbox.** Every revision is checked offline: syntax, undefined names, imports, an Agent and an
 async `main()` exist, no empty `output_type=BaseModel`. **Run** executes the agent for real with
-network access only through the egress proxy: the Claude API plus the sites in `egress/allowlist`
-(edit it, then `docker compose up -d --build egress` to allow more). The sandbox can't reach the db,
-the api or anything else; the api reaches the sandbox only through `sandbox-gateway`.
+network access only through the egress proxy, which allows:
+- the default sites in `egress/allowlist` (the Claude API, Wikipedia, Open-Meteo, TVmaze), and
+- **every host written as a URL in that agent's code**, automatically, for that run only. So agents
+  can use any free public API (the planner picks one, e.g. the NHL's `api-web.nhle.com`), and the
+  Try it panel shows exactly which sites a run can reach.
+
+URLs the code builds at runtime, internal names (`db`, `api`, ...) and raw IP addresses are always
+refused. The sandbox can't reach the db or the api; the api reaches the sandbox only through
+`sandbox-gateway`.
 
 ## Use it from Claude Code (MCP)
 

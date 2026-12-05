@@ -120,11 +120,15 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
-  # Allowlist proxy: the sandbox's only way out, used only when you click Run.
-  # Forwards to hosts listed in egress/allowlist (incl. the Claude API), refuses everything else.
-  # Edit egress/allowlist and run `docker compose up -d --build egress` to allow more sites.
+  # Egress proxy: the sandbox's only way out, used only when an agent runs. Allows the
+  # default sites in egress/allowlist plus, per run, the hosts written in that agent's
+  # code (looked up at the api with a one-time token). Refuses everything else.
   egress:
     build: ./egress
+    environment:
+      API_URL: http://api:8000
+    volumes:
+      - ./egress/allowlist:/etc/egress/allowlist:ro   # edit to change the default sites; no rebuild needed
     networks: [default, sandbox_net]   # bridges the two: the only link between the sandbox and outside
     read_only: true
     cap_drop: [ALL]
@@ -135,9 +139,7 @@ services:
   # allowlist is just "sandbox". The api is not on sandbox_net, so generated code in the
   # sandbox can't reach it; through this gateway the sandbox can only reach itself.
   sandbox-gateway:
-    build: ./egress
-    volumes:
-      - ./egress/gateway-allowlist:/etc/tinyproxy/allowlist:ro
+    build: ./gateway
     networks: [default, sandbox_net]
     read_only: true
     cap_drop: [ALL]

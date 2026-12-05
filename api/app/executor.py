@@ -10,22 +10,30 @@ logs.sandbox_results. Each result records the revision and the question, e.g.
 import asyncio
 import datetime
 import re
+import secrets
 import types
 
 import httpx
 from psycopg.rows import *
 
+from app.allowlist import *
 from app.config import *
 from app.db import *
 from app.logs import *
 from app.models import *
 
-__all__ = ["RUN_COMMAND", "start_execution", "execution_state"]
+__all__ = ["RUN_COMMAND", "start_execution", "execution_state", "egress_hosts"]
 
 RUN_COMMAND = "run main()"
 ASK_COMMAND = "ask"
 _running: dict = {}      # run_id -> (start time, revision, question), for executions in progress
 _tasks: set = set()
+_egress_tokens: dict = {}   # one-time token -> hosts this run may reach (the URLs in its code)
+
+
+def egress_hosts(token: str) -> list[str] | None:
+    """For the egress proxy: the extra hosts a run may reach. None if the token is unknown."""
+    return _egress_tokens.get(token)
 
 
 def _command(revision: int, question: str | None) -> str:
@@ -34,6 +42,10 @@ def _command(revision: int, question: str | None) -> str:
 
 async def _execute(run_id, code: str, revision: int, question: str | None) -> None:
     current_run_id.set(run_id)
+    # This run may reach the hosts written in its code (plus the default sites). Register
+    # them under a fresh token for the egress proxy; it's forgotten when the run ends.
+    token = secrets.token_urlsafe(18)
+    _egress_tokens[token] = hosts_in_code(code)
     try:
         async with httpx.AsyncClient(timeout=None, proxy=settings.sandbox_proxy) as client:   # sandbox enforces its own limit
             response = await client.post(f"{settings.sandbox_url}/run", json={
@@ -41,6 +53,7 @@ async def _execute(run_id, code: str, revision: int, question: str | None) -> No
                 "question": question,
                 "agent_model": settings.agent_model,
                 "api_key": settings.agent_run_api_key or settings.anthropic_api_key,
+                "egress_token": token,
             })
             response.raise_for_status()
             result = response.json()
@@ -53,6 +66,7 @@ async def _execute(run_id, code: str, revision: int, question: str | None) -> No
                              stdout=result["stdout"], stderr=result["stderr"], duration_ms=result["duration_ms"],
                              trace=trace, cost_usd=trace_cost(trace))
     _running.pop(str(run_id), None)
+    _egress_tokens.pop(token, None)
 
 
 def trace_cost(trace) -> float | None:

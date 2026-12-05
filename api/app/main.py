@@ -27,6 +27,7 @@ from fastapi.encoders import *
 from fastapi.responses import *
 from pydantic import *
 
+from app.allowlist import *
 from app.config import *
 from app.db import *
 from app.executor import *
@@ -85,7 +86,8 @@ async def run_payload(run_id) -> dict | None:
         "description": run["description"],
         "started_at": run["started_at"],
         "finished_at": run["finished_at"],
-        **await build_state(run_id),
+        **(state := await build_state(run_id)),
+        "reachable_sites": reachable_sites(state.get("code")),
         "execution": await execution_state(run_id),
         "cost_usd": run["cost_usd"],
         "build_cost_usd": run["build_cost_usd"],
@@ -201,3 +203,13 @@ async def retry_run(run_id: uuid.UUID):
     if not await retry_build(run_id):
         raise HTTPException(status_code=409, detail="nothing to retry: the build has no unfinished step")
     return {"run_id": run_id, "status": "running"}
+
+
+@app.get("/internal/egress/{token}")
+async def egress_lookup(token: str):
+    """For the egress proxy: which extra hosts the run holding this one-time token may reach.
+    The sandbox can't reach the api, so it can't call this."""
+    hosts = egress_hosts(token)
+    if hosts is None:
+        raise HTTPException(status_code=404, detail="unknown token")
+    return {"hosts": hosts}

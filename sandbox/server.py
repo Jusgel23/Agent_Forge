@@ -69,16 +69,22 @@ def run_check(code: str) -> dict:
             "duration_ms": duration_ms}
 
 
-def run_agent(code: str, agent_model: str, api_key: str, question: str | None = None) -> dict:
+def run_agent(code: str, agent_model: str, api_key: str, question: str | None = None,
+              egress_token: str | None = None) -> dict:
     """Run the file as a script (so main() runs), or ask its agent `question` instead.
-    Network access only via the proxy. The API key is passed per run and never stored here."""
+    Network access only via the proxy. The API key and the run's egress token are passed
+    per run and never stored here."""
+    # The token in the proxy URL tells the egress proxy which run this is, so it can allow
+    # the hosts written in this agent's code (httpx sends it as Proxy-Authorization).
+    scheme, _, rest = EGRESS_PROXY.partition("://")
+    proxy = f"{scheme}://{egress_token}:x@{rest}" if egress_token else EGRESS_PROXY
     env = {
         **CHILD_ENV,
         "ANTHROPIC_API_KEY": api_key,
         "AGENT_MODEL": agent_model,
         # httpx (used by the agent's tools and by the model client) honors these
-        "HTTP_PROXY": EGRESS_PROXY, "HTTPS_PROXY": EGRESS_PROXY,
-        "http_proxy": EGRESS_PROXY, "https_proxy": EGRESS_PROXY,
+        "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy,
+        "http_proxy": proxy, "https_proxy": proxy,
     }
     with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         code_path = os.path.join(folder, "agent.py")
@@ -127,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, run_check(code))
         else:
             self._send(200, run_agent(code, body.get("agent_model") or "claude-opus-5-5", body.get("api_key") or "",
-                                      (body.get("question") or "").strip() or None))
+                                      (body.get("question") or "").strip() or None, body.get("egress_token")))
 
     def _send(self, status: int, body: dict):
         data = json.dumps(body).encode()

@@ -1,9 +1,8 @@
-# Allowlist proxy: the sandbox's only way out when it runs an agent for real.
-# tinyproxy forwards a request only if the host matches a line in allowlist.
-FROM alpine:3.22
-RUN apk add --no-cache tinyproxy
-COPY tinyproxy.conf /etc/tinyproxy/tinyproxy.conf
-COPY allowlist /etc/tinyproxy/allowlist
-USER nobody
+# Egress proxy: the sandbox's only way out when a built agent runs. Standard library only.
+FROM python:3.12-slim
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+COPY proxy.py /app/proxy.py
+COPY allowlist /etc/egress/allowlist
+USER 65534:65534
 EXPOSE 8888
-CMD ["tinyproxy", "-d", "-c", "/etc/tinyproxy/tinyproxy.conf"]
+CMD ["python", "-I", "/app/proxy.py"]

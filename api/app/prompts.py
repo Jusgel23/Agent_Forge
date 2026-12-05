@@ -6,7 +6,7 @@ __all__ = ["FREE_APIS", "REASONER_PROMPT", "CODER_PROMPT", "ROUTER_PROMPT",
 # Real, free, no-key data sources, with the exact fields they return. Small models
 # invent API fields when unsure, so being concrete here matters.
 FREE_APIS = """\
-Free APIs that need no key (use these exact URLs and fields):
+Examples of free APIs that need no key (exact URLs and fields). Any other free, keyless public API works too:
 - Open-Meteo geocoding: GET https://geocoding-api.open-meteo.com/v1/search?name=<city>&count=1
   -> {"results": [{"name", "latitude", "longitude", "country", "admin1"}]}  ("results" is missing if nothing matched)
 - Open-Meteo weather: GET https://api.open-meteo.com/v1/forecast?latitude=..&longitude=..

@@ -1,3 +1,5 @@
+# Sites every running agent can reach (regex per line). Agents can also reach the hosts
+# written as URLs in their own code; those are allowed per run, automatically.
 ^api\.anthropic\.com$
 (^|\.)open-meteo\.com$
 (^|\.)wikipedia\.org$
