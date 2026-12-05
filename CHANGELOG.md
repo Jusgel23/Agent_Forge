@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05 — 16291ab
+**What changed:** Feedback now goes through a router to prompt, tools and agent specialists that each revise only their part of the file; a deterministic merge splices the parts back in, falling back to the full coder when it can't.
+**Why:** Step 4, built lighter for CPU: smaller outputs make revisions about twice as fast, and focused specialists landed a fix the full coder missed twice.
+**Files:** `api/app/specialists.py`, `api/app/merge.py`, `api/app/workflow.py`, `api/app/prompts.py`, `README.md`
+
 ## 2026-12-05 — ff859ee
 **What changed:** Added the LangGraph build workflow (reasoner, doc retrieval, coder, sandbox check, pause for feedback, revise until approved), a locked-down sandbox container that checks generated code, and background builds with feedback endpoints.
 **Why:** Step 3: turn single-shot code generation into the plan, write, check, review loop from the project brief.
