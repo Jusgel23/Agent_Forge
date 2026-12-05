@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05 — 689e42b
+**What changed:** Added the web UI (live progress, feedback, log viewer), real agent runs in the sandbox through an allowlist proxy, resume/retry/reopen for builds, a fix that stops sandboxed code reaching the api, and moved every agent from local Ollama models to Claude Opus 5.5.
+**Why:** Step 5a, plus the goal that Agent Forge must actually run the agents it builds; local models on this CPU-only PC were too slow and couldn't make tool calls.
+**Files:** `ui/src/RunView.jsx`, `api/app/workflow.py`, `api/app/models.py`, `api/app/executor.py`, `docker-compose.yml` and 32 more
+
 ## 2026-12-05 — 16291ab
 **What changed:** Feedback now goes through a router to prompt, tools and agent specialists that each revise only their part of the file; a deterministic merge splices the parts back in, falling back to the full coder when it can't.
 **Why:** Step 4, built lighter for CPU: smaller outputs make revisions about twice as fast, and focused specialists landed a fix the full coder missed twice.
