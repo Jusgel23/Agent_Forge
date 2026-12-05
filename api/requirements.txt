@@ -5,3 +5,5 @@ pydantic-settings==2.16.4
 psycopg[binary]==3.3.9
 psycopg-pool==3.3.3
 httpx==0.29.0
+langgraph==1.2.25
+langgraph-checkpoint-postgres==3.2.1

@@ -1,0 +1,225 @@
+"""Step 3: the LangGraph build workflow.
+
+    START -> reasoner -> retrieve -> coder -> check --+-- check failed, retries left --> coder
+                                                       +-- otherwise --> human_review
+    human_review (pauses for you) --+-- approved --> END
+                                    +-- feedback --> coder
+
+- State is a plain dict (BuildState). Each node returns only the keys it changes.
+- The checkpointer saves state to Postgres (schema "langgraph") after every node,
+  using the run_id as LangGraph's thread_id. That is what lets a build pause at
+  human_review for as long as you like, even across api restarts.
+- human_review calls interrupt(): the graph stops there. Sending feedback resumes it
+  with Command(resume=...). On resume LangGraph re-runs human_review from the top,
+  and this time interrupt() returns your feedback instead of pausing.
+- Every node is wrapped by `step()`, which writes a logs.graph_steps row.
+"""
+
+import asyncio
+import typing
+
+from langgraph.checkpoint.postgres.aio import *
+from langgraph.errors import *
+from langgraph.graph import *
+from langgraph.types import *
+from psycopg.rows import *
+from psycopg_pool import *
+
+from app.coder import *
+from app.config import *
+from app.logs import *
+from app.reasoner import *
+from app.sandbox_client import *
+
+__all__ = ["open_workflow", "close_workflow", "start_build", "resume_build", "build_state"]
+
+
+class BuildState(typing.TypedDict, total=False):
+    description: str          # what you asked for
+    scope: str                # the reasoner's plan
+    docs: str                 # doc sections retrieved for this build
+    output: str               # the coder's full latest reply
+    code: str                 # the latest extracted code
+    revision: int             # how many times the coder has written the code
+    sandbox: dict             # latest sandbox report
+    auto_fixes: int           # coder retries on sandbox failures since your last feedback
+    feedback: str | None      # your latest feedback, consumed by the next coder pass
+    approved: bool
+
+
+def _summary(data: dict) -> dict:
+    """Short version of state for the logs (the full state is in the checkpoint)."""
+    out = {}
+    for key, value in (data or {}).items():
+        if key == "docs":
+            continue
+        out[key] = value[:500] + "..." if isinstance(value, str) and len(value) > 500 else value
+    return out
+
+
+def step(name: str, fn):
+    """Wrap a node so every execution is recorded in logs.graph_steps."""
+    async def wrapper(state: BuildState):
+        step_id = await start_step(name, _summary(state))
+        try:
+            update = await fn(state)
+        except GraphInterrupt:
+            await finish_step(step_id, "waiting_for_feedback")
+            raise
+        except Exception as exc:
+            await finish_step(step_id, "failed", {"error": repr(exc)})
+            raise
+        await finish_step(step_id, "done", _summary(update))
+        return update
+    return wrapper
+
+
+# ---------- nodes ----------
+
+async def reasoner(state: BuildState):
+    result = await reasoner_agent.run(state["description"])
+    return {"scope": result.output}
+
+
+async def retrieve(state: BuildState):
+    return {"docs": await retrieve_for(state["description"])}
+
+
+async def coder(state: BuildState):
+    sandbox = state.get("sandbox") or {}
+    prompt = coder_prompt(
+        description=state["description"],
+        scope=state.get("scope", ""),
+        docs=state.get("docs", ""),
+        code=state.get("code"),
+        sandbox_errors=sandbox.get("errors") if sandbox and not sandbox.get("ok") else None,
+        feedback=state.get("feedback"),
+    )
+    result = await coder_agent.run(prompt)
+    code = extract_code(result.output)
+    await update_run(current_run_id.get(), "running", output=result.output, code=code)
+    return {"output": result.output, "code": code, "revision": state.get("revision", 0) + 1, "feedback": None}
+
+
+async def check(state: BuildState):
+    """Send the code to the sandbox container for checking."""
+    report = await check_code(state["code"])
+    update = {"sandbox": report}
+    if not report["ok"]:
+        update["auto_fixes"] = state.get("auto_fixes", 0) + 1
+    return update
+
+
+async def human_review(state: BuildState):
+    # Pauses the graph here. The dict is what GET /runs/{id} shows you while waiting.
+    decision = interrupt({"revision": state.get("revision"), "sandbox_ok": state["sandbox"]["ok"]})
+    approved = bool(decision.get("approved"))
+    feedback = (decision.get("feedback") or "").strip() or None
+    await log_feedback(feedback, approved)
+    return {"approved": approved, "feedback": feedback, "auto_fixes": 0}
+
+
+# ---------- routing ----------
+
+def after_check(state: BuildState) -> str:
+    if not state["sandbox"]["ok"] and state.get("auto_fixes", 0) <= settings.max_auto_fixes:
+        return "coder"
+    return "human_review"
+
+
+def after_review(state: BuildState) -> str:
+    return END if state.get("approved") else "coder"
+
+
+def build_graph() -> StateGraph:
+    graph = StateGraph(BuildState)
+    for name, fn in [("reasoner", reasoner), ("retrieve", retrieve), ("coder", coder),
+                     ("check", check), ("human_review", human_review)]:
+        graph.add_node(name, step(name, fn))
+    graph.add_edge(START, "reasoner")
+    graph.add_edge("reasoner", "retrieve")
+    graph.add_edge("retrieve", "coder")
+    graph.add_edge("coder", "check")
+    graph.add_conditional_edges("check", after_check, ["coder", "human_review"])
+    graph.add_conditional_edges("human_review", after_review, ["coder", END])
+    return graph
+
+
+# ---------- lifecycle + running ----------
+
+_checkpoint_pool: AsyncConnectionPool | None = None
+_app = None                 # the compiled graph
+_tasks: set = set()         # keeps background build tasks alive until they finish
+
+
+async def open_workflow() -> None:
+    global _checkpoint_pool, _app
+    # The checkpointer wants its own connections: autocommit, dict rows, no prepared
+    # statements. search_path puts its tables in the "langgraph" schema.
+    _checkpoint_pool = AsyncConnectionPool(
+        settings.database_url, open=False,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row,
+                "options": "-c search_path=langgraph"},
+    )
+    await _checkpoint_pool.open(wait=True)
+    checkpointer = AsyncPostgresSaver(_checkpoint_pool)
+    await checkpointer.setup()   # creates/migrates its tables; safe to run every startup
+    _app = build_graph().compile(checkpointer=checkpointer)
+
+
+async def close_workflow() -> None:
+    if _checkpoint_pool:
+        await _checkpoint_pool.close()
+
+
+def _config(run_id) -> dict:
+    return {"configurable": {"thread_id": str(run_id)}}
+
+
+async def _drive(run_id, graph_input) -> None:
+    """Run the graph until it pauses for feedback, finishes, or fails. Runs in the background."""
+    current_run_id.set(run_id)
+    try:
+        await _app.ainvoke(graph_input, _config(run_id))
+        snapshot = await _app.aget_state(_config(run_id))
+        if snapshot.next:   # stopped at human_review
+            await update_run(run_id, "awaiting_feedback")
+        else:
+            await update_run(run_id, "approved", finished=True)
+    except Exception as exc:
+        await log_error("workflow", exc)
+        await update_run(run_id, "failed", finished=True)
+
+
+def _launch(coro) -> None:
+    task = asyncio.create_task(coro)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+async def start_build(description: str):
+    run_id = await start_run(description)
+    _launch(_drive(run_id, {"description": description}))
+    return run_id
+
+
+async def resume_build(run_id, approved: bool, feedback: str | None) -> None:
+    current_run_id.set(run_id)
+    await update_run(run_id, "running")
+    _launch(_drive(run_id, Command(resume={"approved": approved, "feedback": feedback})))
+
+
+async def build_state(run_id) -> dict:
+    """Current workflow state for a run: where it is and what it has produced."""
+    snapshot = await _app.aget_state(_config(run_id))
+    values = snapshot.values or {}
+    return {
+        "waiting_for_feedback": bool(snapshot.next),
+        "next_step": list(snapshot.next),
+        "revision": values.get("revision", 0),
+        "scope": values.get("scope"),
+        "code": values.get("code"),
+        "sandbox": {k: values["sandbox"].get(k) for k in ("ok", "stage", "errors", "warnings")}
+                   if values.get("sandbox") else None,
+        "approved": values.get("approved", False),
+    }

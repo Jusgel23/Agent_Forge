@@ -20,9 +20,13 @@ from app.db import *
 __all__ = [
     "current_run_id",
     "start_run",
-    "finish_run",
+    "update_run",
+    "start_step",
+    "finish_step",
     "log_model_call",
     "log_tool_call",
+    "log_sandbox_result",
+    "log_feedback",
     "log_error",
     "get_run",
 ]
@@ -52,11 +56,42 @@ async def start_run(description: str) -> uuid.UUID:
     return run_id
 
 
-async def finish_run(run_id, status: str, output: str | None = None, code: str | None = None) -> None:
+async def update_run(run_id, status: str, *, output: str | None = None, code: str | None = None,
+                     finished: bool = False) -> None:
+    """Set the run's status. output/code are only overwritten when given."""
     await _write(
-        """UPDATE logs.runs SET status = %(status)s, finished_at = now(), output = %(output)s, code = %(code)s
+        """UPDATE logs.runs
+           SET status = %(status)s,
+               output = coalesce(%(output)s, output),
+               code = coalesce(%(code)s, code),
+               finished_at = CASE WHEN %(finished)s THEN now() ELSE finished_at END
            WHERE run_id = %(run_id)s""",
-        {"run_id": run_id, "status": status, "output": output, "code": code},
+        {"run_id": run_id, "status": status, "output": output, "code": code, "finished": finished},
+    )
+
+
+async def start_step(node: str, input=None) -> int | None:
+    """Record that a graph node started. Returns the row id for finish_step."""
+    try:
+        async with pool.connection() as conn:
+            cursor = await conn.execute(
+                """INSERT INTO logs.graph_steps (run_id, node, status, input)
+                   VALUES (%s, %s, 'running', %s) RETURNING id""",
+                (current_run_id.get(), node, _json(input)),
+            )
+            return (await cursor.fetchone())[0]
+    except Exception as exc:
+        print(f"[logs] write failed: {exc!r}", file=sys.stderr)
+        return None
+
+
+async def finish_step(step_id: int | None, status: str, output=None) -> None:
+    if step_id is None:
+        return
+    await _write(
+        """UPDATE logs.graph_steps SET status = %(status)s, output = %(output)s, finished_at = now()
+           WHERE id = %(id)s""",
+        {"id": step_id, "status": status, "output": _json(output)},
     )
 
 
@@ -87,6 +122,22 @@ async def log_tool_call(*, agent: str, tool: str, args=None, result=None, latenc
     )
 
 
+async def log_sandbox_result(*, command: str, exit_code, stdout: str, stderr: str, duration_ms) -> None:
+    await _write(
+        """INSERT INTO logs.sandbox_results (run_id, command, exit_code, stdout, stderr, duration_ms)
+           VALUES (%(run_id)s, %(command)s, %(exit_code)s, %(stdout)s, %(stderr)s, %(duration_ms)s)""",
+        {"run_id": current_run_id.get(), "command": command, "exit_code": exit_code,
+         "stdout": stdout, "stderr": stderr, "duration_ms": duration_ms},
+    )
+
+
+async def log_feedback(feedback: str | None, approved: bool) -> None:
+    await _write(
+        "INSERT INTO logs.feedback (run_id, feedback, approved) VALUES (%(run_id)s, %(feedback)s, %(approved)s)",
+        {"run_id": current_run_id.get(), "feedback": feedback, "approved": approved},
+    )
+
+
 async def log_error(source: str, exc: BaseException) -> None:
     await _write(
         """INSERT INTO logs.errors (run_id, source, error_type, message, traceback)
@@ -102,11 +153,11 @@ async def log_error(source: str, exc: BaseException) -> None:
 async def get_run(run_id) -> dict | None:
     """The run row plus its full timeline, for the GET /runs/{id} endpoint."""
     async with pool.connection() as conn:
-        conn.row_factory = dict_row
-        run = await (await conn.execute("SELECT * FROM logs.runs WHERE run_id = %s", (run_id,))).fetchone()
+        cursor = conn.cursor(row_factory=dict_row)
+        run = await (await cursor.execute("SELECT * FROM logs.runs WHERE run_id = %s", (run_id,))).fetchone()
         if run is None:
             return None
-        timeline = await (await conn.execute(
+        timeline = await (await cursor.execute(
             "SELECT at, kind, summary FROM logs.timeline WHERE run_id = %s ORDER BY at", (run_id,)
         )).fetchall()
     return {**run, "timeline": timeline}

@@ -20,5 +20,9 @@ class Settings(BaseSettings):
     # Retrieval
     docs_top_k: int = 5
 
+    # Workflow
+    sandbox_url: str = "http://sandbox:8080"
+    max_auto_fixes: int = 1   # coder retries on a failed sandbox check before asking you
+
 
 settings = Settings()

@@ -12,8 +12,8 @@ __all__ = ["find_chunks", "format_hits"]
 async def find_chunks(query: str, k: int | None = None) -> list[dict]:
     vector = to_pgvector(await embed_query(query))
     async with pool.connection() as conn:
-        conn.row_factory = dict_row
-        cursor = await conn.execute(
+        cursor = conn.cursor(row_factory=dict_row)   # per cursor: pooled connections are shared
+        await cursor.execute(
             """SELECT source, url, title, content,
                       (1 - (embedding <=> %(v)s::vector))::float8 AS score
                FROM docs.chunks
