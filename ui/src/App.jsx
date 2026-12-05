@@ -1,5 +1,5 @@
-// Layout: run list on the left; on the right either the "new build" form or one run,
-// with two tabs: Build (live progress, plan, code, feedback) and Logs.
+// Layout: run list on the left; on the right the "new build" form, the Sites page, or one
+// run with two tabs: Build (live progress, plan, code, feedback) and Logs.
 
 import { useEffect, useState } from "react";
 import { api } from "./api.js";
@@ -7,10 +7,14 @@ import RunList from "./RunList.jsx";
 import NewBuild from "./NewBuild.jsx";
 import RunView from "./RunView.jsx";
 import LogsView from "./LogsView.jsx";
+import SitesView from "./SitesView.jsx";
+
+const NEW = null;
+const SITES = "sites";
 
 export default function App() {
   const [runs, setRuns] = useState([]);
-  const [selected, setSelected] = useState(null); // run_id, or null for "new build"
+  const [selected, setSelected] = useState(NEW); // a run_id, NEW, or SITES
   const [tab, setTab] = useState("build");
 
   const refreshRuns = () => api.listRuns().then(setRuns).catch(() => {});
@@ -30,12 +34,17 @@ export default function App() {
     <div className="app">
       <aside className="sidebar">
         <h1>Agent Forge</h1>
-        <button className="primary wide" onClick={() => setSelected(null)}>+ New build</button>
+        <button className="primary wide" onClick={() => setSelected(NEW)}>+ New build</button>
+        <button className={`wide nav-link ${selected === SITES ? "active" : ""}`} onClick={() => setSelected(SITES)}>
+          Sites agents can reach
+        </button>
         <RunList runs={runs} selected={selected} onSelect={open} />
       </aside>
       <main className="main">
-        {selected === null ? (
+        {selected === NEW ? (
           <NewBuild onStarted={(runId) => { refreshRuns(); open(runId); }} />
+        ) : selected === SITES ? (
+          <SitesView onOpenBuild={open} />
         ) : (
           <>
             <nav className="tabs">

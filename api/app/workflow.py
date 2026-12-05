@@ -34,6 +34,7 @@ from app.coder import *
 from app.config import *
 from app.logs import *
 from app.reasoner import *
+from app.registry import *
 from app.merge import *
 from app.sandbox_client import *
 from app.specialists import *
@@ -222,6 +223,7 @@ async def open_workflow() -> None:
     checkpointer = AsyncPostgresSaver(_checkpoint_pool)
     await checkpointer.setup()   # creates/migrates its tables; safe to run every startup
     _app = build_graph().compile(checkpointer=checkpointer)
+    await refresh_registry()
     await recover_runs()
 
 
@@ -270,9 +272,24 @@ async def _drive(run_id, graph_input) -> None:
             await update_run(run_id, "awaiting_feedback")
         else:
             await update_run(run_id, "approved", finished=True)
+            await _register_validated_sites(run_id, snapshot.values or {})
     except Exception as exc:
         await log_error("workflow", exc)
         await update_run(run_id, "failed", finished=True)
+
+
+async def _register_validated_sites(run_id, values: dict) -> None:
+    """On approval: add the sites this agent uses to the egress registry, if its current
+    revision ran successfully. Logged as a tool call so it shows in the build's timeline."""
+    run = await get_run(run_id)
+    try:
+        outcome = await promote_sites(run_id, values.get("code") or "", values.get("revision", 0),
+                                      run["description"] if run else "")
+    except Exception as exc:
+        await log_error("workflow.egress_registry", exc)
+        return
+    await log_tool_call(agent="workflow", tool="egress_registry",
+                        args={"revision": values.get("revision")}, result=outcome)
 
 
 def _launch(coro) -> None:

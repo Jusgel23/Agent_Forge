@@ -11,6 +11,8 @@
   POST /runs/{id}/execute    run the latest code for real in the sandbox ({"question": "..."} to ask it something)
   GET  /runs/{id}/export     download the latest code as a zip (agent.py, requirements.txt, README.md)
   POST /runs/{id}/retry      re-run a failed build from the step that failed
+  GET  /egress/sites         default sites + the egress registry (sites validated by approved agents)
+  DELETE /egress/sites/{h}   remove a site from the registry
   GET  /health               liveness check
 
 Run statuses: running -> awaiting_feedback -> running -> ... -> approved (or failed).
@@ -33,6 +35,7 @@ from app.db import *
 from app.executor import *
 from app.export import *
 from app.logs import *
+from app.registry import *
 from app.workflow import *
 
 
@@ -88,6 +91,8 @@ async def run_payload(run_id) -> dict | None:
         "finished_at": run["finished_at"],
         **(state := await build_state(run_id)),
         "reachable_sites": reachable_sites(state.get("code")),
+        "registered_from_this_build": await sites_from_run(run_id),
+        "registry_outcome": run["registry_outcome"],
         "execution": await execution_state(run_id),
         "cost_usd": run["cost_usd"],
         "build_cost_usd": run["build_cost_usd"],
@@ -213,3 +218,17 @@ async def egress_lookup(token: str):
     if hosts is None:
         raise HTTPException(status_code=404, detail="unknown token")
     return {"hosts": hosts}
+
+
+@app.get("/egress/sites")
+async def egress_sites():
+    """The default sites and the egress registry (including removed sites)."""
+    return {"defaults": allowed_sites(), "registry": await list_sites()}
+
+
+@app.delete("/egress/sites/{host}")
+async def egress_remove_site(host: str):
+    """Remove a site from the registry. It stays listed as removed and isn't re-added automatically."""
+    if not await remove_site(host):
+        raise HTTPException(status_code=404, detail="no such active site in the registry")
+    return {"removed": host}

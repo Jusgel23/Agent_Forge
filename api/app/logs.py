@@ -197,8 +197,13 @@ async def get_run(run_id) -> dict | None:
         run_cost = (await (await cursor.execute(
             "SELECT coalesce(sum(cost_usd), 0)::float8 AS c FROM logs.sandbox_results WHERE run_id = %s", (run_id,)
         )).fetchone())["c"]
+        registry = await (await cursor.execute(
+            """SELECT result FROM logs.tool_calls WHERE run_id = %s AND tool = 'egress_registry'
+               ORDER BY id DESC LIMIT 1""", (run_id,)
+        )).fetchone()
     build_cost = sum(t["cost_usd"] or 0 for t in thinking)
     return {**run, "timeline": timeline, "steps": steps, "thinking": thinking,
+            "registry_outcome": registry["result"] if registry else None,
             "build_cost_usd": round(build_cost, 4), "run_cost_usd": round(run_cost, 4),
             "cost_usd": round(build_cost + run_cost, 4)}
 

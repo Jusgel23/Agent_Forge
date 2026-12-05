@@ -25,6 +25,8 @@ export const api = {
   exportUrl: (runId) => `/api/runs/${runId}/export`,
   retryRun: (runId) => request(`/runs/${runId}/retry`, { method: "POST" }),
   runLogs: (runId) => request(`/runs/${runId}/logs`),
+  egressSites: () => request("/egress/sites"),
+  removeSite: (host) => request(`/egress/sites/${encodeURIComponent(host)}`, { method: "DELETE" }),
   modelCall: (id) => request(`/model_calls/${id}`),
   // Live updates: calls onUpdate(run) every time the run changes. Returns a function to stop.
   watchRun: (runId, onUpdate) => {

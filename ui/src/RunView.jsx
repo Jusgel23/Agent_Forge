@@ -69,7 +69,18 @@ export default function RunView({ runId, onChange }) {
           )}
           {run.status === "approved" && (
             <>
-              <div className="notice ok">Approved. The final code is below. You can still reopen it with feedback.</div>
+              <div className="notice ok">
+                Approved. The final code is below. You can still reopen it with feedback.
+                {run.registry_outcome?.added?.length > 0 && (
+                  <div className="small">
+                    Added to the egress registry (validated by a successful run): {run.registry_outcome.added.join(", ")}.
+                    Every agent can now use {run.registry_outcome.added.length === 1 ? "it" : "them"}.
+                  </div>
+                )}
+                {run.registry_outcome && !run.registry_outcome.added?.length && run.registry_outcome.reason && (
+                  <div className="small muted">Egress registry: nothing added; {run.registry_outcome.reason}</div>
+                )}
+              </div>
               <FeedbackBox runId={runId} text={draft} setText={setDraft} reopen />
             </>
           )}
@@ -249,8 +260,12 @@ function RunPanel({ runId, execution, buildBusy, currentRevision, reachable, onU
         <p className="muted small" title="A run can reach the default sites plus every host written as a URL in this code. Everything else is blocked.">
           Can reach:{" "}
           {reachable.from_code?.length
-            ? reachable.from_code.map((h) => <code key={h} className="trace-tool">{h}</code>)
+            ? reachable.from_code.map((h) => (
+                <code key={h} className="trace-tool" title={reachable.from_code_registered?.includes(h) ? "In the egress registry" : "Allowed for this agent's runs"}>
+                  {h}{reachable.from_code_registered?.includes(h) ? " ✓" : ""}
+                </code>))
             : <span>no sites from its code</span>}
+          {reachable.registered?.length > 0 && <span> · registry: {reachable.registered.length} site{reachable.registered.length === 1 ? "" : "s"}</span>}
           {reachable.defaults?.length > 0 && <span> · always: {reachable.defaults.join(", ")}</span>}
         </p>
       )}

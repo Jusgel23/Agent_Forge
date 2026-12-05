@@ -12,12 +12,19 @@ Internal names (no dot, IPs, localhost, Docker service names) are never allowed.
 import ipaddress
 import re
 
-__all__ = ["allowed_sites", "allowed_sites_note", "hosts_in_code", "reachable_sites"]
+__all__ = ["allowed_sites", "allowed_sites_note", "hosts_in_code", "reachable_sites", "set_registered_sites",
+           "is_default_site"]
 
 ALLOWLIST_PATH = "/srv/egress_allowlist"
 _MODEL_HOSTS = ("api.anthropic.com",)   # used by the model itself, not by tools
 _INTERNAL = {"localhost", "db", "api", "ui", "mcp", "sandbox", "egress", "sandbox-gateway", "ingest"}
 _URL = re.compile(r"""https?://([A-Za-z0-9.-]+)(?::\d+)?""")
+_registered: list[tuple[str, str]] = []   # (host, description) from the egress registry; set by app.registry
+
+
+def set_registered_sites(sites: list[tuple[str, str]]) -> None:
+    global _registered
+    _registered = list(sites)
 
 
 def allowed_sites() -> list[str]:
@@ -33,6 +40,16 @@ def allowed_sites() -> list[str]:
         if host not in _MODEL_HOSTS:
             sites.append(host)
     return sites
+
+
+def is_default_site(host: str) -> bool:
+    """True if a default-allowlist pattern (egress/allowlist) already covers this host."""
+    try:
+        with open(ALLOWLIST_PATH, encoding="utf-8") as f:
+            patterns = [re.compile(l.strip()) for l in f if l.strip() and not l.startswith("#")]
+    except OSError:
+        return False
+    return any(p.search(host) for p in patterns)
 
 
 def _is_public_host(host: str) -> bool:
@@ -54,7 +71,9 @@ def hosts_in_code(code: str | None) -> list[str]:
 
 def reachable_sites(code: str | None) -> dict:
     """For the UI: what a run of this code could reach."""
-    return {"defaults": allowed_sites(), "from_code": hosts_in_code(code)}
+    registered = [h for h, _ in _registered]
+    return {"defaults": allowed_sites(), "registered": registered,
+            "from_code": hosts_in_code(code), "from_code_registered": [h for h in hosts_in_code(code) if h in registered]}
 
 
 def allowed_sites_note() -> str:
@@ -65,6 +84,9 @@ def allowed_sites_note() -> str:
         "(for example \"https://api.example.com/v1/items\"). The sandbox allows exactly the hosts "
         "written in the code, so never build hostnames at runtime. "
         + (f"Always available: {', '.join(sites)}. " if sites else "")
+        + ("Validated by earlier approved agents (they worked; prefer them when they fit): "
+           + "; ".join(f"{host} (used by: {desc[:80]})" for host, desc in _registered) + ". "
+           if _registered else "")
         + "Pick a real, free, keyless API that has the data the user wants; only say data is "
         "unavailable if no such API exists."
     )

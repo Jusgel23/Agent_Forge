@@ -21,6 +21,7 @@ from app.config import *
 from app.db import *
 from app.logs import *
 from app.models import *
+from app.registry import *
 
 __all__ = ["RUN_COMMAND", "start_execution", "execution_state", "egress_hosts"]
 
@@ -42,10 +43,11 @@ def _command(revision: int, question: str | None) -> str:
 
 async def _execute(run_id, code: str, revision: int, question: str | None) -> None:
     current_run_id.set(run_id)
-    # This run may reach the hosts written in its code (plus the default sites). Register
+    # This run may reach the hosts written in its code, plus the egress registry (and the
+    # default sites, which the proxy knows itself). Register
     # them under a fresh token for the egress proxy; it's forgotten when the run ends.
     token = secrets.token_urlsafe(18)
-    _egress_tokens[token] = hosts_in_code(code)
+    _egress_tokens[token] = list(dict.fromkeys(hosts_in_code(code) + registered_hosts()))
     try:
         async with httpx.AsyncClient(timeout=None, proxy=settings.sandbox_proxy) as client:   # sandbox enforces its own limit
             response = await client.post(f"{settings.sandbox_url}/run", json={

@@ -38,7 +38,7 @@ gateway/                  sandbox-gateway (tinyproxy): the api's one-way door in
 db/init/01_schema.sql     pgvector + the "logs" schema (runs once, on first start)
 db/init/02_docs.sql       docs.chunks: doc text + embeddings
 db/init/03_langgraph.sql  schema for LangGraph's saved workflow state
-db/init/04_embed_model.sql, 05_thinking_cost.sql, 06_run_trace.sql  later schema additions
+db/init/04_embed_model.sql ... 07_egress_registry.sql  later schema additions
 sandbox/                  checker container: server.py (HTTP), check.py (syntax, names, import, structure),
                           trace_run.py (runs main() or asks a question, records the run trace)
 mcp/                      MCP server (server.py): Agent Forge as tools for Claude Code / Claude Desktop
@@ -61,6 +61,7 @@ api/
     executor.py runs a build's code for real in the sandbox (Run button), logs the result
     allowlist.py tells the agents which sites a run can reach (reads egress/allowlist)
     export.py   builds the download zip (agent.py, requirements.txt, README.md)
+    registry.py egress registry: sites validated by approved agents
     ingest.py   the ingest job: download docs, chunk, embed, store (python -m app.ingest)
     embeddings.py  text -> vectors (fastembed, in-process; model baked into the image)
     docs_search.py similarity search over docs.chunks
@@ -112,10 +113,16 @@ A first pass takes under a minute; a revision a few seconds to a minute.
 **Sandbox.** Every revision is checked offline: syntax, undefined names, imports, an Agent and an
 async `main()` exist, no empty `output_type=BaseModel`. **Run** executes the agent for real with
 network access only through the egress proxy, which allows:
-- the default sites in `egress/allowlist` (the Claude API, Wikipedia, Open-Meteo, TVmaze), and
+- the default sites in `egress/allowlist` (the Claude API, Wikipedia, Open-Meteo, TVmaze),
+- the **egress registry**: sites validated by approved agents, available to every agent, and
 - **every host written as a URL in that agent's code**, automatically, for that run only. So agents
   can use any free public API (the planner picks one, e.g. the NHL's `api-web.nhle.com`), and the
   Try it panel shows exactly which sites a run can reach.
+
+A site joins the registry when you **approve a build whose current revision ran successfully**
+and uses the site. The planner and coder are then told about it as a proven option. The **Sites
+agents can reach** page (sidebar) lists the registry, where each site came from, and lets you remove
+one (removed sites aren't re-added automatically).
 
 URLs the code builds at runtime, internal names (`db`, `api`, ...) and raw IP addresses are always
 refused. The sandbox can't reach the db or the api; the api reaches the sandbox only through
@@ -171,6 +178,7 @@ SELECT tool, args, result FROM logs.tool_calls WHERE run_id = '<id>';      -- wh
 SELECT node, status, started_at, finished_at FROM logs.graph_steps WHERE run_id = '<id>' ORDER BY id;
 SELECT command, exit_code, cost_usd, stderr FROM logs.sandbox_results WHERE run_id = '<id>';   -- checks and runs
 SELECT jsonb_array_length(trace) FROM logs.sandbox_results WHERE trace IS NOT NULL;       -- run traces
+SELECT host, description, removed FROM egress.sites;                                        -- egress registry
 SELECT feedback, approved FROM logs.feedback WHERE run_id = '<id>';
 SELECT * FROM logs.errors ORDER BY created_at DESC LIMIT 5;
 SELECT source, count(*) FROM docs.chunks GROUP BY source;                   -- what's ingested
