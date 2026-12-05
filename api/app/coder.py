@@ -1,14 +1,17 @@
-"""Step 1: the coder agent. Takes a description, writes a complete Pydantic AI agent.
+"""The coder agent. Takes a description, writes a complete Pydantic AI agent.
 
-No tools yet. Step 2 adds a docs retrieval tool; until then the system prompt
-carries a small reference of the current Pydantic AI API, because local models
-were trained on older versions and would otherwise write outdated code.
+It has one tool, search_docs, which searches the ingested Pydantic AI and LangGraph
+docs (step 2). Local models were trained on older library versions, so the prompt
+also carries a short outline of the current API as a baseline.
 """
 
 import re
+import time
 
 from pydantic_ai import *
 
+from app.docs_search import *
+from app.logs import *
 from app.models import *
 
 __all__ = ["coder_agent", "write_agent", "extract_code"]
@@ -21,6 +24,13 @@ Before writing code, work out from the user's request:
 - What the agent is for, and what a user would ask it.
 - What real data or actions it needs. Each of those becomes a tool.
 - What it should return.
+
+The user's message starts with relevant sections of the current Pydantic AI documentation.
+Use them. When the docs and your memory disagree, follow the docs. If you need something
+the provided sections don't cover, call the search_docs tool.
+
+Only use fields an external API actually returns. If you are not sure a field exists,
+leave it out rather than guess.
 
 Rules for the code you write:
 - One self-contained Python file. Python 3.12.
@@ -101,6 +111,26 @@ coder_agent = Agent(
 )
 
 
+@coder_agent.tool_plain
+async def search_docs(query: str) -> str:
+    """Search the Pydantic AI and LangGraph documentation. Returns the most relevant
+    sections with their source links. Use short, specific queries such as
+    "function tools" or "structured output with a Pydantic model"."""
+    started = time.perf_counter()
+    try:
+        hits = await find_chunks(query)
+    except Exception as exc:
+        await log_tool_call(agent="coder", tool="search_docs", args={"query": query},
+                            latency_ms=int((time.perf_counter() - started) * 1000), error=repr(exc))
+        return f"Documentation search failed: {exc}"
+    await log_tool_call(
+        agent="coder", tool="search_docs", args={"query": query},
+        result=[{"title": h["title"], "url": h["url"], "score": round(h["score"], 3)} for h in hits],
+        latency_ms=int((time.perf_counter() - started) * 1000),
+    )
+    return format_hits(hits)
+
+
 def extract_code(text: str) -> str:
     """Pull the python block out of the model's reply. Falls back to the whole reply."""
     blocks = re.findall(r"```(?:python|py)\s*\n(.*?)```", text, re.DOTALL)
@@ -109,7 +139,41 @@ def extract_code(text: str) -> str:
     return text.strip()
 
 
+# Searched before every build, along with the user's description itself. Small local
+# models often skip tool calls, so we don't rely on the model to search on its own.
+BASE_QUERIES = ["function tools with agent.tool_plain", "structured output with output_type"]
+AUTO_DOCS_LIMIT = 5
+
+
+async def retrieve_for(description: str) -> str:
+    """Search the docs for the request plus the basics every agent needs. Logged as a
+    tool call named auto_retrieval, so it shows up in the run's timeline."""
+    started = time.perf_counter()
+    queries = [description] + BASE_QUERIES
+    try:
+        hits, seen = [], set()
+        for query in queries:
+            for hit in await find_chunks(query, k=2):
+                if hit["content"] not in seen:
+                    seen.add(hit["content"])
+                    hits.append(hit)
+        hits = hits[:AUTO_DOCS_LIMIT]
+    except Exception as exc:
+        await log_tool_call(agent="coder", tool="auto_retrieval", args={"queries": queries},
+                            latency_ms=int((time.perf_counter() - started) * 1000), error=repr(exc))
+        return ""
+    await log_tool_call(
+        agent="coder", tool="auto_retrieval", args={"queries": queries},
+        result=[{"title": h["title"], "url": h["url"], "score": round(h["score"], 3)} for h in hits],
+        latency_ms=int((time.perf_counter() - started) * 1000),
+    )
+    return format_hits(hits)
+
+
 async def write_agent(description: str) -> tuple[str, str]:
     """Run the coder agent. Returns (full reply, extracted code)."""
-    result = await coder_agent.run(description)
+    docs = await retrieve_for(description)
+    prompt = (f"Relevant documentation:\n\n{docs}\n\n=====\n\nThe agent to build:\n{description}"
+              if docs else description)
+    result = await coder_agent.run(prompt)
     return result.output, extract_code(result.output)

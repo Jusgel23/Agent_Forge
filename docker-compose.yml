@@ -1,7 +1,7 @@
 # Agent Forge: the whole stack. `docker compose up -d --build` brings it all up.
 #
-# Active now (step 1): db, ollama, model-pull, api
-# Placeholders (profile "later"): ui, ingest, sandbox. They get real builds in later steps.
+# Active now: db, ollama, model-pull, ingest, api
+# Placeholders (profile "later"): ui, sandbox. They get real builds in later steps.
 #
 # GPU: this file runs Ollama on CPU. If you have an NVIDIA GPU, add the overlay:
 #   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
@@ -57,12 +57,13 @@ services:
 
   api:
     build: ./api
-    environment:
+    environment: &api-env
       DATABASE_URL: postgresql://${POSTGRES_USER:-forge}:${POSTGRES_PASSWORD:-forge}@db:5432/${POSTGRES_DB:-forge}
-      OLLAMA_BASE_URL: http://ollama:11434/v1
+      OLLAMA_URL: http://ollama:11434
       CHAT_MODEL: ${CHAT_MODEL:-qwen2.5-coder:7b}
       EMBED_MODEL: ${EMBED_MODEL:-nomic-embed-text}
       MODEL_TIMEOUT_S: ${MODEL_TIMEOUT_S:-1800}
+      DOCS_TOP_K: ${DOCS_TOP_K:-5}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -72,6 +73,21 @@ services:
         condition: service_completed_successfully
     networks: [default, sandbox_net]
 
+  # One-shot: downloads the Pydantic AI + LangGraph docs, embeds them into docs.chunks,
+  # then exits. Runs on every `up`, but only embeds chunks it doesn't already have.
+  # Re-run by hand any time:  docker compose run --rm ingest
+  # Same image as api (shares config, db and embedding code), different command.
+  ingest:
+    build: ./api
+    command: ["python", "-m", "app.ingest"]
+    environment: *api-env
+    depends_on:
+      db:
+        condition: service_healthy
+      model-pull:
+        condition: service_completed_successfully
+    restart: "no"
+
   # ---- Placeholders, filled in by later steps. Not started by a plain `up`. ----
 
   ui:            # step 5: React (Vite) app; talks only to api
@@ -79,14 +95,6 @@ services:
     profiles: ["later"]
     ports:
       - "127.0.0.1:3000:80"
-
-  ingest:        # step 2: crawls Pydantic AI + LangGraph docs, writes embeddings to db
-    image: python:3.12-slim
-    profiles: ["later"]
-    command: ["python", "-c", "print('ingest: not built yet (step 2)')"]
-    depends_on:
-      db:
-        condition: service_healthy
 
   sandbox:       # step 3+: runs generated code. Never run generated code inside api.
     image: python:3.12-slim

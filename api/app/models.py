@@ -49,7 +49,7 @@ class LoggedModel(WrapperModel):
 
 def chat_model(agent_name: str) -> LoggedModel:
     """The configured local chat model, with logging, labeled with the agent that uses it."""
-    ollama = OllamaModel(settings.chat_model, provider=OllamaProvider(base_url=settings.ollama_base_url))
+    ollama = OllamaModel(settings.chat_model, provider=OllamaProvider(base_url=f"{settings.ollama_url}/v1"))
     return LoggedModel(ollama, agent_name)
 
 
