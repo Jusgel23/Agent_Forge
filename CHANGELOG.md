@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-06 — a266d76
+**What changed:** Approved agents got their own app page: a chat with follow-ups and pinned answers for ask-anything agents, or a live report card with Refresh, history, schedules and Home cards for single-purpose agents; questions can be added to the routine in one click, and every agent now declines off-topic requests.
+**Why:** The user wanted building and using an agent separated, with a chat for data agents and a simpler card for narrowly scoped ones (an Oilers agent had answered a pasta question).
+**Files:** `api/app/chats.py`, `api/app/reports.py`, `ui/src/app/AgentApp.jsx`, `ui/src/app/Chat.jsx`, `ui/src/app/ReportView.jsx` and more
+
 ## 2026-12-06 — 37a5950
 **What changed:** Builds can work on uploaded PDF/CSV/XLSX files (add more files or new versions later), ask follow-up questions when a request is vague, expose run settings as a form, and run saved routines after each data update; answers render as formatted tables and text, and the build page became a simpler workspace with tabs.
 **Why:** The user wanted agents built around their own spreadsheets (e.g. a golf scorecard updated after each round), more interactive builds, and a cleaner, simpler UI.
