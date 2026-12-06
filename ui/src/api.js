@@ -17,6 +17,22 @@ async function request(path, options = {}) {
   return response.json();
 }
 
+// Multipart upload: no JSON Content-Type, so the browser sets the multipart boundary.
+async function multipart(path, form) {
+  const response = await fetch(`/api${path}`, { method: "POST", body: form });
+  let body = null;
+  try {
+    body = await response.json();
+  } catch {}
+  if (!response.ok) {
+    const detail = body?.detail ?? response.statusText;
+    const error = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    error.status = response.status;
+    throw error;
+  }
+  return body;
+}
+
 export const api = {
   dashboard: () => request("/dashboard"),
   assistant: (messages) => request("/assistant", { method: "POST", body: JSON.stringify({ messages }) }),
@@ -61,12 +77,35 @@ export const api = {
     }
   },
   listRuns: () => request("/runs"),
-  startRun: (description) => request("/runs", { method: "POST", body: JSON.stringify({ description }) }),
+  startRun: (description, fileIds = []) =>
+    request("/runs", { method: "POST", body: JSON.stringify({ description, file_ids: fileIds }) }),
+  uploadFiles: (files) => {
+    const form = new FormData();
+    for (const f of files) form.append("files", f);
+    return multipart("/files", form);
+  },
   sendFeedback: (runId, approved, feedback = "") =>
     request(`/runs/${runId}/feedback`, { method: "POST", body: JSON.stringify({ approved, feedback }) }),
-  executeRun: (runId, question = "") =>
-    request(`/runs/${runId}/execute`, { method: "POST", body: JSON.stringify({ question }) }),
+  sendAnswers: (runId, answers, skip = false) =>
+    request(`/runs/${runId}/answers`, { method: "POST", body: JSON.stringify({ answers, skip }) }),
+  executeRun: (runId, question = "", inputs = null) =>
+    request(`/runs/${runId}/execute`, { method: "POST", body: JSON.stringify(inputs ? { question, inputs } : { question }) }),
+  // "After each update" routines
+  saveRoutine: (runId, steps) => request(`/runs/${runId}/routine`, { method: "PUT", body: JSON.stringify({ steps }) }),
+  runRoutine: (runId) => request(`/runs/${runId}/routine/run`, { method: "POST" }),
+  routineRuns: (runId) => request(`/runs/${runId}/routine/runs`),
+  addFiles: (runId, files) => {
+    const form = new FormData();
+    for (const f of files) form.append("files", f);
+    return multipart(`/runs/${runId}/files/add`, form);
+  },
+  replaceFile: (runId, fileId, file) => {
+    const form = new FormData();
+    form.append("file", file);
+    return multipart(`/runs/${runId}/files/${fileId}/replace`, form);
+  },
   exportUrl: (runId) => `/api/runs/${runId}/export`,
+  getRun: (runId) => request(`/runs/${runId}`),
   retryRun: (runId) => request(`/runs/${runId}/retry`, { method: "POST" }),
   runLogs: (runId) => request(`/runs/${runId}/logs`),
   egressSites: () => request("/egress/sites"),

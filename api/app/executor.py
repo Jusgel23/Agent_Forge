@@ -22,12 +22,14 @@ from psycopg.rows import *
 from app.allowlist import *
 from app.config import *
 from app.db import *
+from app.files import *
 from app.logs import *
 from app.models import *
 from app.registry import *
 from app.workflow import *
 
-__all__ = ["RUN_COMMAND", "start_execution", "execution_state", "egress_hosts"]
+__all__ = ["RUN_COMMAND", "start_execution", "execution_state", "egress_hosts", "new_egress_token",
+           "drop_egress_token", "sandbox_run", "trace_cost"]
 
 RUN_COMMAND = "run main()"
 ASK_COMMAND = "ask"
@@ -41,6 +43,41 @@ def egress_hosts(token: str) -> list[str] | None:
     return _egress_tokens.get(token)
 
 
+def new_egress_token(code: str) -> tuple[str, list]:
+    """A one-time egress token for runs of this code: the hosts written in it, plus the egress
+    registry (the proxy knows the default sites itself)."""
+    token = secrets.token_urlsafe(18)
+    hosts = list(dict.fromkeys(hosts_in_code(code) + registered_hosts()))
+    _egress_tokens[token] = hosts
+    return token, hosts
+
+
+def drop_egress_token(token: str) -> None:
+    _egress_tokens.pop(token, None)
+
+
+async def sandbox_run(run_id, code: str, question: str | None, inputs: dict | None, token: str) -> dict:
+    """Run main(), or ask(question), in the sandbox with the build's documents and the given
+    form inputs. Returns the sandbox's result (exit_code, stdout, stderr, duration_ms, trace)."""
+    try:
+        async with httpx.AsyncClient(timeout=None, proxy=settings.sandbox_proxy) as client:   # sandbox enforces its own limit
+            response = await client.post(f"{settings.sandbox_url}/run", json={
+                "code": code,
+                "question": question,
+                "inputs": inputs or None,
+                "agent_model": settings.agent_model,
+                "api_key": settings.agent_run_api_key or settings.anthropic_api_key,
+                "egress_token": token,
+                "files": files_payload(await run_files(run_id)),   # the build's uploaded documents
+            })
+            response.raise_for_status()
+            return response.json()
+    except Exception as exc:
+        await log_error("sandbox.run", exc)
+        return {"exit_code": None, "stdout": "", "stderr": f"Could not run in the sandbox: {exc!r}",
+                "duration_ms": None}
+
+
 def _command(revision: int, question: str | None) -> str:
     return f"{ASK_COMMAND} (revision {revision}): {question}" if question else f"{RUN_COMMAND} (revision {revision})"
 
@@ -51,6 +88,7 @@ class TryItState(typing.TypedDict, total=False):
     code: str
     revision: int
     question: str | None
+    inputs: dict | None  # form values for agents that declare Inputs
     token: str           # one-time egress token for this run
     hosts: list          # sites this run may reach (beyond the defaults)
     result: dict         # what the sandbox returned
@@ -60,31 +98,17 @@ class TryItState(typing.TypedDict, total=False):
 async def tryit_prepare(state: TryItState):
     """Work out which sites this run may reach: the hosts written in its code, plus the egress
     registry (the proxy knows the default sites itself). Register them under a fresh token."""
-    token = secrets.token_urlsafe(18)
-    hosts = list(dict.fromkeys(hosts_in_code(state["code"]) + registered_hosts()))
-    _egress_tokens[token] = hosts
+    token, hosts = new_egress_token(state["code"])
     return {"token": token, "hosts": hosts}
 
 
 async def tryit_execute(state: TryItState):
     """Run main(), or ask the agent the question, in the sandbox."""
     try:
-        async with httpx.AsyncClient(timeout=None, proxy=settings.sandbox_proxy) as client:   # sandbox enforces its own limit
-            response = await client.post(f"{settings.sandbox_url}/run", json={
-                "code": state["code"],
-                "question": state.get("question"),
-                "agent_model": settings.agent_model,
-                "api_key": settings.agent_run_api_key or settings.anthropic_api_key,
-                "egress_token": state["token"],
-            })
-            response.raise_for_status()
-            result = response.json()
-    except Exception as exc:
-        result = {"exit_code": None, "stdout": "", "stderr": f"Could not run in the sandbox: {exc!r}",
-                  "duration_ms": None}
-        await log_error("tryit.execute", exc)
+        result = await sandbox_run(current_run_id.get(), state["code"], state.get("question"),
+                                   state.get("inputs"), state["token"])
     finally:
-        _egress_tokens.pop(state["token"], None)   # the token dies with the run
+        drop_egress_token(state["token"])   # the token dies with the run
     return {"result": result}
 
 
@@ -95,7 +119,8 @@ async def tryit_record(state: TryItState):
     cost = trace_cost(trace)
     await log_sandbox_result(command=_command(state.get("revision", 0), state.get("question")),
                              exit_code=result["exit_code"], stdout=result["stdout"], stderr=result["stderr"],
-                             duration_ms=result["duration_ms"], trace=trace, cost_usd=cost)
+                             duration_ms=result["duration_ms"], trace=trace, cost_usd=cost,
+                             inputs=state.get("inputs"))
     return {"cost_usd": cost}
 
 
@@ -114,14 +139,14 @@ def build_tryit_graph():
 _tryit_app = None
 
 
-async def _execute(run_id, code: str, revision: int, question: str | None) -> None:
+async def _execute(run_id, code: str, revision: int, question: str | None, inputs: dict | None) -> None:
     global _tryit_app
     current_run_id.set(run_id)
     if _tryit_app is None:   # compiled on first use, sharing the build workflow's Postgres checkpointer
         _tryit_app = build_tryit_graph().compile(checkpointer=get_checkpointer())
     thread = {"configurable": {"thread_id": f"tryit:{run_id}:{secrets.token_hex(4)}"}}
     try:
-        await _tryit_app.ainvoke({"code": code, "revision": revision, "question": question}, thread)
+        await _tryit_app.ainvoke({"code": code, "revision": revision, "question": question, "inputs": inputs}, thread)
     except Exception as exc:
         await log_error("tryit", exc)
     finally:
@@ -145,12 +170,13 @@ def trace_cost(trace) -> float | None:
     return round(total, 6) if priced else None
 
 
-def start_execution(run_id, code: str, revision: int, question: str | None = None) -> bool:
+def start_execution(run_id, code: str, revision: int, question: str | None = None,
+                    inputs: dict | None = None) -> bool:
     """Start running the code. False if this run is already executing."""
     if str(run_id) in _running:
         return False
-    _running[str(run_id)] = (datetime.datetime.now(datetime.timezone.utc), revision, question)
-    task = asyncio.create_task(_execute(run_id, code, revision, question))
+    _running[str(run_id)] = (datetime.datetime.now(datetime.timezone.utc), revision, question, inputs)
+    task = asyncio.create_task(_execute(run_id, code, revision, question, inputs))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return True
@@ -159,12 +185,13 @@ def start_execution(run_id, code: str, revision: int, question: str | None = Non
 async def execution_state(run_id) -> dict | None:
     """In progress, the latest finished run, or None if the code was never run."""
     if str(run_id) in _running:
-        started_at, revision, question = _running[str(run_id)]
-        return {"state": "running", "started_at": started_at, "revision": revision, "question": question}
+        started_at, revision, question, inputs = _running[str(run_id)]
+        return {"state": "running", "started_at": started_at, "revision": revision, "question": question,
+                "inputs": inputs}
     async with pool.connection() as conn:
         cursor = conn.cursor(row_factory=dict_row)
         await cursor.execute(
-            """SELECT command, created_at, exit_code, stdout, stderr, duration_ms, trace,
+            """SELECT command, created_at, exit_code, stdout, stderr, duration_ms, trace, inputs,
                       cost_usd::float8 AS cost_usd FROM logs.sandbox_results
                WHERE run_id = %s AND (command LIKE %s OR command LIKE %s) ORDER BY id DESC LIMIT 1""",
             (run_id, f"{RUN_COMMAND}%", f"{ASK_COMMAND} (%"))

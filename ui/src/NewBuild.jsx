@@ -1,8 +1,9 @@
 // Starting a build: the big input box (also used on Home) and the full Build page.
 
-import { useState } from "react";
-import { BookOpen, Brain, Code2, FlaskConical, Sparkles, UserCheck } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { BookOpen, Brain, Code2, FlaskConical, Lock, Paperclip, Sparkles, UserCheck } from "lucide-react";
 import { api } from "./api.js";
+import { AttachButton, FileList, PRIVACY_NOTE, useAttachments } from "./Files.jsx";
 import { IconChip } from "./ui.jsx";
 
 const EXAMPLES = [
@@ -19,17 +20,38 @@ const STEPS = [
   { icon: UserCheck, tone: "green", title: "Asks you", text: "You try it, then approve or ask for changes" },
 ];
 
+const FILE_EXAMPLES = {
+  table: { label: "Answer questions about this spreadsheet", text: "An agent that answers questions about the attached spreadsheet: totals, trends, top items and comparisons, with the numbers it used." },
+  pdf: { label: "Summarize and search this PDF", text: "An agent that summarizes the attached PDF and answers questions about it by finding the relevant passages." },
+};
+
+const hasFiles = (e) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+
 export function BuildBox({ onStarted, autoFocus = false }) {
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const ready = !busy && description.trim().length >= 5;
+  const [dragging, setDragging] = useState(false);
+  const dragDepth = useRef(0);
+  const attachments = useAttachments();
+  const ready = !busy && !attachments.uploading && description.trim().length >= 5;
+
+  // A file dropped just outside the box would otherwise make the browser open it.
+  useEffect(() => {
+    const stop = (e) => hasFiles(e) && e.preventDefault();
+    window.addEventListener("dragover", stop);
+    window.addEventListener("drop", stop);
+    return () => {
+      window.removeEventListener("dragover", stop);
+      window.removeEventListener("drop", stop);
+    };
+  }, []);
 
   const start = async () => {
     setBusy(true);
     setError(null);
     try {
-      const { run_id } = await api.startRun(description.trim());
+      const { run_id } = await api.startRun(description.trim(), attachments.ready.map((f) => f.file_id));
       onStarted(run_id);
     } catch (e) {
       setError(e.message);
@@ -37,26 +59,53 @@ export function BuildBox({ onStarted, autoFocus = false }) {
     }
   };
 
+  const drag = {
+    onDragEnter: (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth.current++; setDragging(true); },
+    onDragOver: (e) => { if (hasFiles(e)) e.preventDefault(); },
+    onDragLeave: () => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragging(false); },
+    onDrop: (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepth.current = 0;
+      setDragging(false);
+      attachments.add(e.dataTransfer.files);
+    },
+  };
+
+  const kinds = new Set(attachments.ready.map((f) => f.kind));
+  const examples = attachments.items.length
+    ? [kinds.has("csv") || kinds.has("xlsx") ? FILE_EXAMPLES.table : null, kinds.has("pdf") ? FILE_EXAMPLES.pdf : null].filter(Boolean)
+    : EXAMPLES;
+
   return (
     <div className="build-box">
-      <div className="hero-input">
+      <div className={`hero-input ${dragging ? "dragging" : ""}`} {...drag}>
         <textarea rows={3} value={description} autoFocus={autoFocus} onChange={(e) => setDescription(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && ready && start()}
-                  placeholder="An agent that…" aria-label="Describe the agent you want" />
+                  placeholder={attachments.items.length ? "What should it do with these files?" : "An agent that…"}
+                  aria-label="Describe the agent you want" />
+        <FileList items={attachments.items} onRemove={attachments.remove} />
         <div className="hero-input-bar">
-          <span className="faint tiny">{description.trim().length >= 5 ? "Ctrl+Enter to start" : "Say what it should do, in your own words."}</span>
+          <AttachButton onFiles={attachments.add} disabled={busy} />
+          <span className="faint tiny hint">
+            {attachments.uploading ? "Uploading…" : description.trim().length >= 5 ? "Ctrl+Enter to start" : "Say what it should do, in your own words."}
+          </span>
           <button className="primary big" disabled={!ready} onClick={start}>
             <Sparkles />{busy ? "Starting…" : "Start"}
           </button>
         </div>
+        {dragging && <div className="drop-overlay"><Paperclip />Drop PDF, CSV or XLSX files to attach</div>}
       </div>
       {error && <p className="error">{error}</p>}
-      <div className="examples">
-        <span className="faint tiny">Try:</span>
-        {EXAMPLES.map((ex) => (
-          <button key={ex.label} className="example" title={ex.text} onClick={() => setDescription(ex.text)}>{ex.label}</button>
-        ))}
-      </div>
+      {examples.length > 0 && (
+        <div className="examples">
+          <span className="faint tiny">Try:</span>
+          {examples.map((ex) => (
+            <button key={ex.label} className="example" title={ex.text} onClick={() => setDescription(ex.text)}>{ex.label}</button>
+          ))}
+        </div>
+      )}
+      <p className="privacy-note"><Lock aria-hidden="true" />{PRIVACY_NOTE}</p>
     </div>
   );
 }

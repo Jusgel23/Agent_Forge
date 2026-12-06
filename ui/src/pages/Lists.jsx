@@ -9,7 +9,7 @@ export function ReviewPage({ dash }) {
   return (
     <div className="page narrow">
       <PageHeader title="Review"
-                  subtitle="Builds that are ready for you, or that stopped and need another try. Open one to try it, then approve it or ask for changes." />
+                  subtitle="Builds with questions for you, builds ready to review, and builds that stopped and need another try." />
       <AttentionList dash={dash} />
     </div>
   );

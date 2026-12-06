@@ -53,7 +53,8 @@ async def dashboard_summary() -> dict:
 
 @assistant.tool_plain
 async def list_builds(status: str = "") -> list[dict]:
-    """List builds, newest first. status filters: running, awaiting_feedback (needs review),
+    """List builds, newest first. status filters: running, awaiting_answers (has questions for the
+    user before planning), awaiting_feedback (needs review),
     approved, failed, interrupted; empty for all."""
     builds = (await overview())["builds"]
     if status:

@@ -12,6 +12,8 @@ import Home from "./pages/Home.jsx";
 import { BuildDetail } from "./pages/Builds.jsx";
 import { AgentsPage, ReviewPage } from "./pages/Lists.jsx";
 import SystemPage from "./pages/System.jsx";
+import * as Tooltip from "@radix-ui/react-tooltip";
+import { Toaster } from "sonner";
 
 const ASSISTANT_KEY = "forge.assistant.open.v2";
 
@@ -67,14 +69,17 @@ export default function App() {
   }
 
   return (
-    <div className="app">
-      <Sidebar page={navPage} counts={dash?.counts} degraded={dash ? dash.health_ok < dash.health.length : false}
-               onSamePage={samePage} />
-      <main className="main" ref={mainRef}>
-        {error && !dash && <div className="notice bad">Couldn't reach Agent Forge: {error}</div>}
-        {content}
-      </main>
-      <AssistantPanel open={assistantOpen} onToggle={() => setAssistantOpen((o) => !o)} builds={dash?.builds} />
-    </div>
+    <Tooltip.Provider delayDuration={300}>
+      <div className="app">
+        <Sidebar page={navPage} counts={dash?.counts} degraded={dash ? dash.health_ok < dash.health.length : false}
+                 onSamePage={samePage} />
+        <main className="main" ref={mainRef}>
+          {error && !dash && <div className="notice bad">Couldn't reach Agent Forge: {error}</div>}
+          {content}
+        </main>
+        <AssistantPanel open={assistantOpen} onToggle={() => setAssistantOpen((o) => !o)} builds={dash?.builds} />
+        <Toaster theme="dark" position="bottom-center" toastOptions={{ className: "toast" }} />
+      </div>
+    </Tooltip.Provider>
   );
 }

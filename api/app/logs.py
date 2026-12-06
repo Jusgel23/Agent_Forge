@@ -144,14 +144,14 @@ async def log_tool_call(*, agent: str, tool: str, args=None, result=None, latenc
 
 
 async def log_sandbox_result(*, command: str, exit_code, stdout: str, stderr: str, duration_ms,
-                             trace=None, cost_usd=None) -> None:
+                             trace=None, cost_usd=None, inputs=None) -> None:
     await _write(
-        """INSERT INTO logs.sandbox_results (run_id, command, exit_code, stdout, stderr, duration_ms, trace, cost_usd)
+        """INSERT INTO logs.sandbox_results (run_id, command, exit_code, stdout, stderr, duration_ms, trace, cost_usd, inputs)
            VALUES (%(run_id)s, %(command)s, %(exit_code)s, %(stdout)s, %(stderr)s, %(duration_ms)s,
-                   %(trace)s, %(cost_usd)s)""",
+                   %(trace)s, %(cost_usd)s, %(inputs)s)""",
         {"run_id": current_run_id.get(), "command": command, "exit_code": exit_code,
          "stdout": stdout, "stderr": stderr, "duration_ms": duration_ms,
-         "trace": _json(trace), "cost_usd": cost_usd},
+         "trace": _json(trace), "cost_usd": cost_usd, "inputs": _json(inputs)},
     )
 
 

@@ -1,6 +1,7 @@
 """The LangGraph build workflow (steps 3 and 4).
 
-    START -> lookup -> reasoner -> retrieve -> coder -> check --+-- check failed, retries left --> coder
+    START -> lookup -> clarify --+-- unclear --> ask_user (pauses for your answers) --> clarify
+                                 +-- clear --> reasoner -> retrieve -> coder -> check --+-- check failed, retries left --> coder
                                                        +-- otherwise --> human_review
     human_review (pauses for you) --+-- approved --> register_sites -> learn -> END
                                     +-- feedback --> route
@@ -20,6 +21,7 @@
 """
 
 import asyncio
+import re
 import time
 import typing
 
@@ -31,7 +33,9 @@ from psycopg.rows import *
 from psycopg_pool import *
 
 from app.allowlist import *
+from app.clarifier import *
 from app.coder import *
+from app.files import *
 from app.knowledge import *
 from app.config import *
 from app.logs import *
@@ -41,7 +45,8 @@ from app.merge import *
 from app.sandbox_client import *
 from app.specialists import *
 
-__all__ = ["step", "get_checkpointer", "open_workflow", "close_workflow", "start_build", "resume_build", "reopen_build", "retry_build", "build_state"]
+__all__ = ["step", "get_checkpointer", "open_workflow", "close_workflow", "start_build", "resume_build",
+           "answer_questions", "reopen_build", "retry_build", "build_state"]
 
 
 class BuildState(typing.TypedDict, total=False):
@@ -62,6 +67,10 @@ class BuildState(typing.TypedDict, total=False):
     merge_error: str | None
     known: str                # validated resources the knowledge graph matched (text for the agents)
     known_matches: list       # the same, structured, for the UI
+    files: list               # uploaded documents this build works with (names, kinds, profiles)
+    questions: list           # the clarifier's pending questions (empty when the request is clear)
+    clarifications: list      # your answers so far: [{question, answer}]
+    clarify_rounds: int
     registry_outcome: dict    # after approval: sites added to the egress registry (or why not)
     learned: dict             # after approval: what the knowledge graph learned
 
@@ -106,8 +115,48 @@ async def lookup(state: BuildState):
     return {"known": known_resources_text(matches), "known_matches": matches}
 
 
+async def _files(state) -> list:
+    """The build's documents. Read from the database, so a newly uploaded version of a file is
+    what the agents see; falls back to the copy saved in state."""
+    run_id = current_run_id.get()
+    return (await run_files(run_id) if run_id else None) or state.get("files") or []
+
+
+async def clarify(state: BuildState):
+    """Is the request clear enough to build? If not, prepare questions for ask_user.
+    (Kept separate from ask_user: a node re-runs from the top when resumed, and this
+    model call shouldn't run twice.)"""
+    rounds = state.get("clarify_rounds", 0)
+    if rounds >= MAX_ROUNDS:
+        return {"questions": []}
+    try:
+        questions = await clarify_request(state["description"], files_text(await _files(state)),
+                                          state.get("known") or "", state.get("clarifications"))
+    except Exception as exc:   # questions are a help, never a blocker
+        await log_error("workflow.clarify", exc)
+        questions = []
+    return {"questions": questions, "clarify_rounds": rounds + (1 if questions else 0)}
+
+
+async def ask_user(state: BuildState):
+    """Pauses for your answers to the clarifier's questions."""
+    reply = interrupt({"kind": "questions", "questions": state.get("questions") or []})
+    questions = state.get("questions") or []
+    if reply.get("skip"):
+        answered = [{"question": q["question"], "answer": "(skipped: use your best judgement)"} for q in questions]
+        await log_feedback("Skipped the questions", False)
+        return {"clarifications": (state.get("clarifications") or []) + answered, "questions": [],
+                "clarify_rounds": MAX_ROUNDS}
+    answers = list(reply.get("answers") or [])
+    answered = [{"question": q["question"], "answer": (answers[i] if i < len(answers) else "").strip() or "(no answer)"}
+                for i, q in enumerate(questions)]
+    await log_feedback("Answers:\n" + "\n".join(f"{qa['question']} -> {qa['answer']}" for qa in answered), False)
+    return {"clarifications": (state.get("clarifications") or []) + answered, "questions": []}
+
+
 async def reasoner(state: BuildState):
-    parts = [state["description"], allowed_sites_note(), state.get("known") or ""]
+    parts = [state["description"], clarifications_text(state.get("clarifications")),
+             files_text(await _files(state)), allowed_sites_note(), state.get("known") or ""]
     result = await reasoner_agent.run("\n\n".join(p for p in parts if p))
     return {"scope": result.output}
 
@@ -126,6 +175,8 @@ async def coder(state: BuildState):
         sandbox_errors=sandbox.get("errors") if sandbox and not sandbox.get("ok") else None,
         feedback=state.get("feedback"),
         known=state.get("known"),
+        files="\n\n".join(p for p in (files_text(await _files(state)),
+                                        clarifications_text(state.get("clarifications"))) if p),
     )
     result = await coder_agent.run(prompt)
     code = extract_code(result.output)
@@ -135,7 +186,7 @@ async def coder(state: BuildState):
 
 async def check(state: BuildState):
     """Send the code to the sandbox container for checking."""
-    report = await check_code(state["code"])
+    report = await check_code(state["code"], files_payload(await _files(state)))
     update = {"sandbox": report}
     if not report["ok"]:
         update["auto_fixes"] = state.get("auto_fixes", 0) + 1
@@ -159,7 +210,7 @@ async def route(state: BuildState):
 def specialist(name: str):
     async def node(state: BuildState):
         edit = await run_specialist(name, description=state["description"], code=state["code"],
-                                    feedback=state["feedback"])
+                                    feedback=state["feedback"], files=files_text(await _files(state)))
         return {f"{name}_edit": edit}
     return node
 
@@ -210,6 +261,10 @@ async def merge(state: BuildState):
 
 # ---------- routing ----------
 
+def after_clarify(state: BuildState) -> str:
+    return "ask_user" if state.get("questions") else "reasoner"
+
+
 def after_check(state: BuildState) -> str:
     if not state["sandbox"]["ok"] and state.get("auto_fixes", 0) <= settings.max_auto_fixes:
         return "coder"
@@ -235,14 +290,16 @@ SPECIALIST_NODES = ["prompt_specialist", "tools_specialist", "agent_specialist"]
 
 def build_graph() -> StateGraph:
     graph = StateGraph(BuildState)
-    nodes = [("lookup", lookup), ("reasoner", reasoner), ("retrieve", retrieve), ("coder", coder), ("check", check),
+    nodes = [("lookup", lookup), ("clarify", clarify), ("ask_user", ask_user), ("reasoner", reasoner), ("retrieve", retrieve), ("coder", coder), ("check", check),
              ("human_review", human_review), ("route", route), ("merge", merge),
              ("register_sites", register_sites), ("learn", learn)]
     nodes += [(f"{name}_specialist", specialist(name)) for name in SPECIALISTS]
     for name, fn in nodes:
         graph.add_node(name, step(name, fn))
     graph.add_edge(START, "lookup")
-    graph.add_edge("lookup", "reasoner")
+    graph.add_edge("lookup", "clarify")
+    graph.add_conditional_edges("clarify", after_clarify, ["ask_user", "reasoner"])
+    graph.add_edge("ask_user", "clarify")
     graph.add_edge("reasoner", "retrieve")
     graph.add_edge("retrieve", "coder")
     graph.add_edge("coder", "check")
@@ -299,7 +356,7 @@ async def recover_runs() -> None:
         if not snapshot.values:
             await update_run(run_id, "interrupted", finished=True)
         elif _paused(snapshot):
-            await update_run(run_id, "awaiting_feedback")      # it had already paused for review
+            await update_run(run_id, _paused_status(snapshot))  # it had already paused for you
         elif snapshot.next:
             print(f"[workflow] resuming run {run_id} at {list(snapshot.next)}", flush=True)
             _launch(_drive(run_id, None))   # input None = continue from the last checkpoint
@@ -313,9 +370,21 @@ async def close_workflow() -> None:
 
 
 def _paused(snapshot) -> bool:
-    """True when the graph is stopped at interrupt() waiting for feedback (as opposed to
+    """True when the graph is stopped at interrupt() waiting for you (as opposed to
     merely having a next step, which is also the case mid-build)."""
     return any(task.interrupts for task in snapshot.tasks)
+
+
+def _waiting_for(snapshot) -> str | None:
+    """"answers" when paused at ask_user, "review" when paused at human_review."""
+    for task in snapshot.tasks:
+        if task.interrupts:
+            return "answers" if task.name == "ask_user" else "review"
+    return None
+
+
+def _paused_status(snapshot) -> str:
+    return "awaiting_answers" if _waiting_for(snapshot) == "answers" else "awaiting_feedback"
 
 
 def _config(run_id) -> dict:
@@ -328,8 +397,8 @@ async def _drive(run_id, graph_input) -> None:
     try:
         await _app.ainvoke(graph_input, _config(run_id))
         snapshot = await _app.aget_state(_config(run_id))
-        if _paused(snapshot):   # stopped at human_review
-            await update_run(run_id, "awaiting_feedback")
+        if _paused(snapshot):   # stopped at ask_user or human_review
+            await update_run(run_id, _paused_status(snapshot))
         else:
             await update_run(run_id, "approved", finished=True)
     except Exception as exc:
@@ -343,9 +412,12 @@ def _launch(coro) -> None:
     task.add_done_callback(_tasks.discard)
 
 
-async def start_build(description: str):
+async def start_build(description: str, file_ids: list | None = None):
     run_id = await start_run(description)
-    _launch(_drive(run_id, {"description": description}))
+    files = await get_files(file_ids or [])
+    if files:
+        await attach_files(run_id, [f["file_id"] for f in files])
+    _launch(_drive(run_id, {"description": description, "files": files}))
     return run_id
 
 
@@ -353,6 +425,12 @@ async def resume_build(run_id, approved: bool, feedback: str | None) -> None:
     current_run_id.set(run_id)
     await update_run(run_id, "running")
     _launch(_drive(run_id, Command(resume={"approved": approved, "feedback": feedback})))
+
+
+async def answer_questions(run_id, answers: list | None, skip: bool = False) -> None:
+    current_run_id.set(run_id)
+    await update_run(run_id, "running")
+    _launch(_drive(run_id, Command(resume={"answers": answers or [], "skip": skip})))
 
 
 async def reopen_build(run_id, feedback: str) -> None:
@@ -380,18 +458,32 @@ async def retry_build(run_id) -> bool:
     return True
 
 
+def plan_name(scope: str | None) -> str | None:
+    """The short name the planner gave the agent ("Name: Golf Round Insights"), if any."""
+    match = re.search(r"^\W*Name\W*:?\**\s*(.+)$", scope or "", re.M | re.I)
+    return match.group(1).strip(" *\"'")[:60] if match else None
+
+
 async def build_state(run_id) -> dict:
     """Current workflow state for a run: where it is and what it has produced."""
     snapshot = await _app.aget_state(_config(run_id))
     values = snapshot.values or {}
+    waiting = _waiting_for(snapshot)
+    current_run_id.set(run_id)
     return {
-        "waiting_for_feedback": _paused(snapshot),
+        "waiting_for_feedback": waiting == "review",
+        "waiting_for": waiting,
+        "questions": values.get("questions") if waiting == "answers" else [],
+        "clarifications": values.get("clarifications") or [],
         "next_step": list(snapshot.next),
         "revision": values.get("revision", 0),
         "scope": values.get("scope"),
+        "name": plan_name(values.get("scope")),
         "code": values.get("code"),
-        "sandbox": {k: values["sandbox"].get(k) for k in ("ok", "stage", "errors", "warnings", "kind", "graph")}
+        "sandbox": {k: values["sandbox"].get(k) for k in ("ok", "stage", "errors", "warnings", "kind", "graph", "inputs")}
                    if values.get("sandbox") else None,
         "approved": values.get("approved", False),
         "known_matches": values.get("known_matches"),
+        "files": [{k: f.get(k) for k in ("file_id", "filename", "kind", "size_bytes", "profile")}
+                  for f in await _files(values)],
     }

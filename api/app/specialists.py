@@ -100,10 +100,12 @@ def view_for(name: str, code: str) -> str:
     return f"{outline(code)}\n\nYour part, the current instructions:\n{instructions}"
 
 
-async def run_specialist(name: str, *, description: str, code: str, feedback: str) -> str:
+async def run_specialist(name: str, *, description: str, code: str, feedback: str, files: str = "") -> str:
     message = (f"What the agent is for:\n{description}\n\n"
                f"{view_for(name, code)}\n\n"
                f"User feedback:\n{feedback}")
+    if files and name in ("tools", "agent"):
+        message += "\n\n" + files
     if name == "tools" and allowed_sites_note():
         message += f"\n\n{allowed_sites_note()}"
     result = await SPECIALISTS[name].run(message)

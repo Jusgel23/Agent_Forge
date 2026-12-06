@@ -3,7 +3,7 @@
 
 import {
   AlertTriangle, BadgeCheck, Box, Brain, CheckCircle2, GitCommitHorizontal, Hourglass, MessageSquare,
-  Play, Share2, Sparkles, Wrench, XCircle,
+  MessageCircleQuestion, Play, Share2, Sparkles, Wrench, XCircle,
 } from "lucide-react";
 import { openBuild } from "./router.js";
 import { timeAgo } from "./shared.jsx";
@@ -52,6 +52,7 @@ export function describe(item) {
     case "run": {
       const status = s.split(":")[0];
       if (status === "running") return { icon: Sparkles, tone: "violet", text: `Started building ${build}` };
+      if (status === "awaiting_answers") return { icon: MessageCircleQuestion, tone: "magenta", text: `${build} has questions for you` };
       if (status === "awaiting_feedback") return { icon: Hourglass, tone: "amber", text: `${build} is ready for review` };
       if (status === "approved") return { icon: BadgeCheck, tone: "green", text: `${build} is done` };
       if (status === "failed" || status === "interrupted") return { icon: XCircle, tone: "red", text: `${build} needs fixing` };

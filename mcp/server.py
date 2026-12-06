@@ -20,13 +20,13 @@ from mcp.server.transport_security import *
 
 API_URL = os.getenv("API_URL", "http://api:8000")
 WAIT_LIMIT_S = int(os.getenv("WAIT_LIMIT_S", "240"))   # how long a tool waits before returning "still working"
-PAUSED = {"awaiting_feedback", "approved", "failed", "interrupted"}
+PAUSED = {"awaiting_answers", "awaiting_feedback", "approved", "failed", "interrupted"}
 
 server = MCPServer(
     name="agent-forge",
     instructions=(
         "Agent Forge builds Pydantic AI agents from a plain-English description, checks them in a "
-        "sandbox, and can run them for real. Typical flow: create_agent -> read the plan and code -> "
+        "sandbox, and can run them for real. Typical flow: create_agent -> (answer_questions if it asks any) -> read the plan and code -> "
         "send_feedback (repeat as needed) -> run_agent to try it -> approve. Builds take about a "
         "minute. Specific feedback works best (\"in get_weather, also return the wind speed\")."
     ),
@@ -56,11 +56,14 @@ def _summary(run: dict) -> dict:
         "status": run["status"],
         "revision": run.get("revision"),
         "description": run.get("description"),
+        "questions": [{"question": q.get("question"), "suggested_answers": q.get("options")}
+                      for q in (run.get("questions") or [])] or None,
         "plan": run.get("scope"),
         "known_resources_used": [{"kind": m.get("kind"), "name": m.get("name")} for m in (run.get("known_matches") or [])],
         "code": run.get("code"),
         "sandbox_check": {"passed": sandbox.get("ok"), "stage": sandbox.get("stage"),
                           "errors": sandbox.get("errors")} if sandbox else None,
+        "run_inputs": (sandbox.get("inputs") or {}).get("properties") if sandbox else None,
         "cost_usd_estimate": run.get("cost_usd"),
         "last_run": {"state": execution.get("state"), "revision": execution.get("revision"),
                      "question": execution.get("question"),
@@ -95,6 +98,8 @@ def _trace_steps(trace: list | None, limit: int = 400) -> list[dict] | None:
 
 def _next_hint(run: dict) -> str:
     status = run["status"]
+    if status == "awaiting_answers":
+        return "It has questions before planning: answer_questions with one answer per question (or skip=true)."
     if status == "awaiting_feedback":
         return "Review the plan and code. Then send_feedback, run_agent to try it, or approve."
     if status == "approved":
@@ -184,6 +189,22 @@ async def send_feedback(run_id: str, feedback: str, wait: bool = True) -> dict:
 
 
 @server.tool()
+async def answer_questions(run_id: str, answers: list[str], skip: bool = False, wait: bool = True) -> dict:
+    """Answer the questions a build asked before planning (status awaiting_answers).
+
+    Args:
+        run_id: The build.
+        answers: One answer per question, in the order asked (a suggested answer or your own words).
+        skip: Skip the questions and let it use its best judgement.
+        wait: Wait (up to a few minutes) until it pauses again.
+    """
+    await _api("POST", f"/runs/{run_id}/answers", json={"answers": answers, "skip": skip})
+    if not wait:
+        return {"run_id": run_id, "status": "running", "next": "Call get_build to see progress."}
+    return _summary(await _wait_until_paused(run_id))
+
+
+@server.tool()
 async def approve(run_id: str) -> dict:
     """Approve a build's current code and finish the build. It can be reopened later with send_feedback."""
     await _api("POST", f"/runs/{run_id}/feedback", json={"approved": True, "feedback": ""})
@@ -191,7 +212,7 @@ async def approve(run_id: str) -> dict:
 
 
 @server.tool()
-async def run_agent(run_id: str, question: str = "", wait: bool = True) -> dict:
+async def run_agent(run_id: str, question: str = "", inputs: dict | None = None, wait: bool = True) -> dict:
     """Run a build's latest code for real in the sandbox and return its output or crash.
 
     The agent calls Claude and its tools' APIs; network access is limited to the sites on
@@ -201,9 +222,10 @@ async def run_agent(run_id: str, question: str = "", wait: bool = True) -> dict:
         run_id: The build to run.
         question: Ask the agent this (for example an edge case to test). Empty runs the
             agent's own main() with its built-in example question.
+        inputs: Values for the agent's run inputs, if it has any (see run_inputs in get_build).
         wait: Wait (up to a few minutes) for the result.
     """
-    await _api("POST", f"/runs/{run_id}/execute", json={"question": question})
+    await _api("POST", f"/runs/{run_id}/execute", json={"question": question, "inputs": inputs or {}})
     if not wait:
         return {"run_id": run_id, "next": "Call get_build; last_run shows the result when it finishes."}
     return _summary(await _wait_for_execution(run_id))

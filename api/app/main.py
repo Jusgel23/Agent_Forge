@@ -7,6 +7,7 @@
                              sent again whenever it changes
   GET  /runs/{id}/logs       everything logged for the run (for the log viewer)
   GET  /model_calls/{id}     one model call, including its full prompt
+  POST /runs/{id}/answers    answer the questions a build asked before planning
   POST /runs/{id}/feedback   approve, or send feedback for another revision
   POST /runs/{id}/execute    run the latest code for real in the sandbox ({"question": "..."} to ask it something)
   GET  /runs/{id}/export     download the latest code as a zip (agent.py, requirements.txt, README.md)
@@ -17,9 +18,14 @@
   POST /knowledge/rebuild    teach the graph from all approved, validated builds
   GET  /dashboard            everything the Overview page shows
   POST /assistant            Forge Assistant chat (POST /assistant/stream: the same, streamed)
+  POST /runs/{id}/files/add  attach more files to a build (one or several), then run its routine
+  POST /runs/{id}/files/{file_id}/replace   upload a new version of a build's file (then runs its routine)
+  GET|PUT /runs/{id}/routine  the steps to run after each update; POST /runs/{id}/routine/run runs them now;
+                             GET /runs/{id}/routine/runs  past results
+  POST /files                upload PDF / CSV / XLSX documents to build around (ids go in POST /runs file_ids)
   GET  /health               liveness check
 
-Run statuses: running -> awaiting_feedback -> running -> ... -> approved (or failed).
+Run statuses: running -> [awaiting_answers -> running ->] awaiting_feedback -> running -> ... -> approved (or failed).
 The UI (http://localhost:3000) uses these. Or try them at http://localhost:8000/docs.
 """
 
@@ -38,8 +44,10 @@ from app.config import *
 from app.db import *
 from app.executor import *
 from app.export import *
+from app.files import *
 from app.logs import *
 from app.registry import *
+from app.routines import *
 from app.knowledge import *
 from app.dashboard import *
 from app.assistant import *
@@ -59,6 +67,7 @@ app = FastAPI(title="Agent Forge", lifespan=lifespan)
 
 
 class BuildRequest(BaseModel):
+    file_ids: list[str] = Field(default_factory=list, description="Uploaded documents (POST /files) to build around")
     description: str = Field(min_length=5, examples=[
         "An agent that takes a city name and tells me today's weather there."
     ])
@@ -76,7 +85,7 @@ async def health():
 
 @app.post("/runs")
 async def create_run(req: BuildRequest):
-    run_id = await start_build(req.description)
+    run_id = await start_build(req.description, req.file_ids)
     return {"run_id": run_id, "status": "running",
             "next": f"GET /runs/{run_id} to watch progress"}
 
@@ -101,6 +110,8 @@ async def run_payload(run_id) -> dict | None:
         "registered_from_this_build": await sites_from_run(run_id),
         "registry_outcome": run["registry_outcome"],
         "execution": await execution_state(run_id),
+        "routine_steps": await get_routine(run_id),
+        "routine_running": routine_running(run_id),
         "cost_usd": run["cost_usd"],
         "build_cost_usd": run["build_cost_usd"],
         "run_cost_usd": run["run_cost_usd"],
@@ -173,9 +184,29 @@ async def send_feedback(run_id: uuid.UUID, req: FeedbackRequest):
     return {"run_id": run_id, "status": "running" if not req.approved else "finishing"}
 
 
+class AnswersRequest(BaseModel):
+    answers: list[str] = Field(default_factory=list, description="One answer per question, in order")
+    skip: bool = Field(False, description="true to skip the questions and let it use its best judgement")
+
+
+@app.post("/runs/{run_id}/answers")
+async def send_answers(run_id: uuid.UUID, req: AnswersRequest):
+    """Answer the questions a build asked before planning (status awaiting_answers)."""
+    run = await get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    if run["status"] != "awaiting_answers":
+        raise HTTPException(status_code=409, detail=f"run is '{run['status']}', not waiting for answers")
+    if not req.skip and not any(a.strip() for a in req.answers):
+        raise HTTPException(status_code=422, detail="answer at least one question, or skip: true")
+    await answer_questions(run_id, req.answers, req.skip)
+    return {"run_id": run_id, "status": "running"}
+
+
 class ExecuteRequest(BaseModel):
     question: str = Field("", description="Ask the agent this instead of running its main(). Empty = run main().",
                           examples=["What are good comedy shows to watch?"])
+    inputs: dict = Field(default_factory=dict, description="Values for the agent's Inputs form (sandbox.inputs schema)")
 
 
 @app.post("/runs/{run_id}/execute")
@@ -184,7 +215,8 @@ async def execute_run(run_id: uuid.UUID, req: ExecuteRequest | None = None):
     if not state.get("code"):
         raise HTTPException(status_code=409, detail="this run has no code yet")
     question = (req.question.strip() if req else "") or None
-    if not start_execution(run_id, state["code"], state.get("revision", 0), question):
+    inputs = (req.inputs if req else None) or None
+    if not start_execution(run_id, state["code"], state.get("revision", 0), question, inputs):
         raise HTTPException(status_code=409, detail="already running")
     return {"run_id": run_id, "execution": "running", "question": question}
 
@@ -198,8 +230,12 @@ async def export_run(run_id: uuid.UUID):
     state = await build_state(run_id)
     if not state.get("code"):
         raise HTTPException(status_code=409, detail="this run has no code yet")
+    docs = []
+    for f in await run_files(run_id):
+        with open(file_path(f["file_id"], f["filename"]), "rb") as fh:
+            docs.append((f["filename"], fh.read()))
     data = export_zip(description=run["description"], code=state["code"], model_output=run["output"],
-                      revision=state.get("revision", 0))
+                      revision=state.get("revision", 0), files=docs)
     return Response(data, media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{export_filename(run["description"])}"'})
 
@@ -311,3 +347,101 @@ async def assistant_chat_stream(req: ChatRequest):
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/files")
+async def upload_files(files: list[UploadFile]):
+    """Upload PDF, CSV or XLSX documents (up to 20 MB each). Returns each file's id and profile
+    (columns and sample rows, or page count and opening text). Pass the ids to POST /runs."""
+    saved, errors = [], []
+    for upload in files:
+        data = await upload.read(MAX_FILE_BYTES + 1)
+        try:
+            saved.append(await save_upload(upload.filename, data))
+        except ValueError as exc:
+            errors.append(str(exc))
+    if errors and not saved:
+        raise HTTPException(status_code=422, detail="; ".join(errors))
+    return {"files": saved, "errors": errors}
+
+
+@app.get("/runs/{run_id}/files")
+async def read_run_files(run_id: uuid.UUID):
+    """The documents a build works with."""
+    return await run_files(run_id)
+
+
+@app.post("/runs/{run_id}/files/{file_id}/replace")
+async def replace_run_file(run_id: uuid.UUID, file_id: uuid.UUID, file: UploadFile):
+    """Upload a new version of one of the build's files. It's stored under the original file
+    name (the one the agent opens). Returns what changed, and starts the routine if one is saved."""
+    state = await build_state(run_id)
+    data = await file.read(MAX_FILE_BYTES + 1)
+    try:
+        new = await replace_file(run_id, file_id, file.filename, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    routine_run_id = None
+    if state.get("code"):
+        version = {"file_id": new["file_id"], "filename": new["filename"], "uploaded_as": new["uploaded_as"],
+                   "changes": new["changes"], "warnings": new["warnings"]}
+        routine_run_id = await start_routine(run_id, state["code"], state.get("revision", 0), "upload", [version])
+    return {"file": {k: new[k] for k in ("file_id", "filename", "kind", "size_bytes", "profile", "uploaded_as")},
+            "changes": new["changes"], "warnings": new["warnings"], "routine_run_id": routine_run_id}
+
+
+@app.post("/runs/{run_id}/files/add")
+async def add_run_files(run_id: uuid.UUID, files: list[UploadFile]):
+    """Attach more files to a build (one or several, e.g. another month's CSV). Reports whether
+    each matches an existing file's layout, warns if the agent won't read them yet (with
+    suggested feedback to fix that), and runs the routine once if one is saved."""
+    if await get_run(run_id) is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    state = await build_state(run_id)
+    uploads = [(u.filename, await u.read(MAX_FILE_BYTES + 1)) for u in files]
+    result = await add_files(run_id, uploads, state.get("code"))
+    if not result["files"]:
+        raise HTTPException(status_code=422, detail="; ".join(result["errors"]) or "no files")
+    routine_run_id = None
+    if state.get("code") and not result["suggested_feedback"]:
+        versions = [{"file_id": f["file_id"], "filename": f["filename"], "uploaded_as": f["filename"],
+                     "changes": ["added" + (f" (same layout as {f['same_layout_as']})" if f["same_layout_as"] else "")],
+                     "warnings": []} for f in result["files"]]
+        routine_run_id = await start_routine(run_id, state["code"], state.get("revision", 0), "upload", versions)
+    return {**result, "routine_run_id": routine_run_id}
+
+
+class RoutineRequest(BaseModel):
+    steps: list[str] = Field(default_factory=list, max_length=MAX_STEPS, examples=[[
+        "Summarize my newest round", "Compare it to my average, hole by hole", "What should I practice this week?"]])
+
+
+@app.get("/runs/{run_id}/routine")
+async def read_routine(run_id: uuid.UUID):
+    return {"steps": await get_routine(run_id), "running": routine_running(run_id)}
+
+
+@app.put("/runs/{run_id}/routine")
+async def write_routine(run_id: uuid.UUID, req: RoutineRequest):
+    if await get_run(run_id) is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    return {"steps": await save_routine(run_id, req.steps)}
+
+
+@app.post("/runs/{run_id}/routine/run")
+async def run_routine(run_id: uuid.UUID):
+    state = await build_state(run_id)
+    if not state.get("code"):
+        raise HTTPException(status_code=409, detail="this build has no code yet")
+    if not await get_routine(run_id):
+        raise HTTPException(status_code=409, detail="add some steps first")
+    files = [{"file_id": f["file_id"], "filename": f["filename"]} for f in await run_files(run_id)]
+    routine_run_id = await start_routine(run_id, state["code"], state.get("revision", 0), "manual", files)
+    if routine_run_id is None:
+        raise HTTPException(status_code=409, detail="the routine is already running")
+    return {"routine_run_id": routine_run_id, "status": "running"}
+
+
+@app.get("/runs/{run_id}/routine/runs")
+async def read_routine_runs(run_id: uuid.UUID, limit: int = 10):
+    return await routine_runs(run_id, min(limit, 50))

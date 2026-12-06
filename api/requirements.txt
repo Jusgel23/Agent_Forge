@@ -8,3 +8,7 @@ httpx==0.29.0
 langgraph==1.2.25
 langgraph-checkpoint-postgres==3.2.1
 fastembed==0.9.1
+pandas==3.1.2
+openpyxl==3.1.5
+pypdf==7.2.0
+python-multipart==0.0.34

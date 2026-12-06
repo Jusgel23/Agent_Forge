@@ -8,11 +8,11 @@ from app.logs import *
 __all__ = ["check_code"]
 
 
-async def check_code(code: str) -> dict:
+async def check_code(code: str, files: list | None = None) -> dict:
     """Returns the sandbox's report: ok, stage, errors, warnings, stdout, stderr, ..."""
     try:
         async with httpx.AsyncClient(timeout=120, proxy=settings.sandbox_proxy) as client:
-            response = await client.post(f"{settings.sandbox_url}/check", json={"code": code})
+            response = await client.post(f"{settings.sandbox_url}/check", json={"code": code, "files": files or []})
             response.raise_for_status()
             report = response.json()
     except Exception as exc:

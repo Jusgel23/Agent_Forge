@@ -77,7 +77,7 @@ async def retrieve_for(description: str) -> str:
 
 def coder_prompt(*, description: str, scope: str, docs: str, code: str | None = None,
                  sandbox_errors: list[str] | None = None, feedback: str | None = None,
-                 known: str | None = None) -> str:
+                 known: str | None = None, files: str | None = None) -> str:
     """The user message for one coder pass: first build, auto-fix, or revision."""
     parts = []
     if docs:
@@ -87,6 +87,8 @@ def coder_prompt(*, description: str, scope: str, docs: str, code: str | None = 
         parts.append(f"Plan:\n{scope}")
     if allowed_sites_note():
         parts.append(allowed_sites_note())
+    if files:
+        parts.append(files)
     if known:
         parts.append(known)
     if code:

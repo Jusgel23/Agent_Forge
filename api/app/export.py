@@ -34,7 +34,8 @@ def export_filename(description: str) -> str:
     return f"{slug}.zip"
 
 
-def export_zip(*, description: str, code: str, model_output: str | None, revision: int) -> bytes:
+def export_zip(*, description: str, code: str, model_output: str | None, revision: int,
+               files: list[tuple[str, bytes]] | None = None) -> bytes:
     readme = f"""# {description}
 
 Built with Agent Forge (revision {revision}).
@@ -52,15 +53,20 @@ Optional: set `AGENT_MODEL` to use a different Claude model (default `claude-opu
 ## Use it from your own code
 
 ```python
-from agent import agent
+from agent import ask
 
-result = await agent.run("your question")
-print(result.output)
+answer = await ask("your question")
+print(answer)
 ```
 """
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("agent.py", code.rstrip() + "\n")
         zf.writestr("requirements.txt", _requirements(code, model_output))
+        if files:   # the documents the agent works with, where AGENT_FILES_DIR defaults to
+            for name, data in files:
+                zf.writestr(f"data/{name}", data)
+            readme += ("\nThe documents it works with are in `data/` "
+                       "(set `AGENT_FILES_DIR` to use another folder).\n")
         zf.writestr("README.md", readme)
     return buffer.getvalue()

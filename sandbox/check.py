@@ -94,6 +94,20 @@ ask = getattr(module, "ask", None)
 if ask is None or not inspect.iscoroutinefunction(ask):
     report["warnings"].append("There is no `async def ask(question)`; Ask in the UI will call the first agent directly.")
 
+# Run inputs: an optional `class Inputs(BaseModel)` whose fields the UI shows as a form.
+Inputs = getattr(module, "Inputs", None)
+if isinstance(Inputs, type):
+    from pydantic import BaseModel
+    if issubclass(Inputs, BaseModel):
+        try:
+            Inputs()   # every field needs a default, so main() and empty forms work
+            report["inputs"] = Inputs.model_json_schema()
+        except Exception as exc:
+            report["errors"].append(f"Every field of `Inputs` needs a default value: {exc}")
+        for name, fn in (("ask", ask), ("main", main)):
+            if fn is not None and "inputs" not in inspect.signature(fn).parameters:
+                report["errors"].append(f"`{name}` must accept `inputs: Inputs | None = None` because the file defines Inputs.")
+
 if not report["errors"]:
     report["ok"], report["stage"] = True, "passed"
 finish()

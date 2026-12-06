@@ -16,7 +16,8 @@ Every workflow in Agent Forge is a LangGraph graph, checkpointed in Postgres (sc
 
 ```
 Build (api/app/workflow.py)
-START -> lookup -> reasoner -> retrieve -> coder -> check --+-- failed, retries left --> coder
+START -> lookup -> clarify --+-- unclear --> ask_user (interrupt: your answers) --> clarify
+                             +-- clear --> reasoner -> retrieve -> coder -> check --+-- failed, retries left --> coder
                                                              +-- otherwise --> human_review
 human_review (interrupt: waits for you) --+-- approved --> register_sites -> learn -> END
                                           +-- feedback --> route
@@ -26,6 +27,7 @@ route --+-- "rewrite" --> coder
                           +-- couldn't merge --> coder
 
 Try it run (api/app/executor.py)   START -> tryit_prepare -> tryit_execute -> tryit_record -> END
+Routine (api/app/routines.py)      START -> routine_prepare -> routine_step (loops per step) -> routine_record -> END
 Docs ingest (api/app/ingest.py)    START -> load_index -> process_pages -> prune -> END (per source)
 ```
 
@@ -56,7 +58,7 @@ gateway/                  sandbox-gateway (tinyproxy): the api's one-way door in
 db/init/01_schema.sql     pgvector + the "logs" schema (runs once, on first start)
 db/init/02_docs.sql       docs.chunks: doc text + embeddings
 db/init/03_langgraph.sql  schema for LangGraph's saved workflow state
-db/init/04_embed_model.sql ... 08_knowledge_graph.sql  later schema additions
+db/init/04_embed_model.sql ... 10_routines.sql  later schema additions
 sandbox/                  checker container: server.py (HTTP), check.py (syntax, names, import, structure),
                           trace_run.py (runs main() or asks a question, records the run trace)
 mcp/                      MCP server (server.py): Agent Forge as tools for Claude Code / Claude Desktop
@@ -82,6 +84,9 @@ api/
     allowlist.py tells the agents which sites a run can reach (reads egress/allowlist)
     export.py   builds the download zip (agent.py, requirements.txt, README.md)
     registry.py egress registry: sites validated by approved agents
+    files.py    uploaded documents: store, profile, new versions, hand to builds and runs
+    clarifier.py asks follow-up questions when a request is vague
+    routines.py saved steps that run after each file update (a LangGraph graph)
     knowledge.py knowledge graph: extract on approval, two-stage lookup for new builds
     ingest.py   the ingest job: download docs, chunk, embed, store (python -m app.ingest)
     embeddings.py  text -> vectors (fastembed, in-process; model baked into the image)
@@ -146,6 +151,37 @@ one (removed sites aren't re-added automatically).
 URLs the code builds at runtime, internal names (`db`, `api`, ...) and raw IP addresses are always
 refused. The sandbox can't reach the db or the api; the api reaches the sandbox only through
 `sandbox-gateway`.
+
+## Questions, run settings and routines
+
+**Questions before building.** If a request is vague ("provide insight on golf stats"), the
+`clarify` step asks up to 3 questions with suggested answers (click one or type your own), and
+asks again if needed (up to 3 rounds). Clear requests go straight to planning. Your answers go to
+the planner, coder and specialists.
+
+**Run settings.** When an agent needs a value that changes between runs (a round, a name, a
+date), the planner lists it under Inputs and the code defines `class Inputs(BaseModel)` with
+defaults. Try it shows these as a form; `POST /runs/{id}/execute {"inputs": {...}}`.
+
+**Routines ("After each update").** Save a list of steps on a build (e.g. "Summarize my newest
+round", "Compare it to my average", "What should I practice this week?"). **Upload new version**
+replaces one of the build's files (stored under the original name, so the agent finds it), reports
+what changed ("added column R 10", or a warning if a column the agent may use disappeared), and
+runs the steps. Each step is told what the earlier steps answered. You can also **Run now**.
+Results, with each step's answer, trace and cost, are kept in `files.routine_runs`.
+
+## Your documents (PDF, CSV, XLSX)
+
+Attach files when you start a build (up to 20 MB each). Agent Forge profiles each one: sheets,
+columns, types and a few sample rows for spreadsheets; page count and opening text for PDFs.
+The planner and coder see only that profile, so they design around your real columns. The
+generated agent loads the files from `AGENT_FILES_DIR` (default `./data`) and gets tools to
+filter and aggregate tables with pandas, or search and read PDF pages with pypdf.
+
+Files are stored in the `uploads` Docker volume (metadata in `files.uploads`). The sandbox gets
+a copy for each check and run, still with no network beyond the allowed sites. **Download .zip**
+includes them in `data/`, so the exported agent runs as is. Scanned PDFs (images without text)
+aren't supported yet.
 
 ## Knowledge graph
 

@@ -2,7 +2,7 @@
 // tile, the build card for the full list, and the hook that finds the sites each agent uses.
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, Download, Play, RotateCcw, XCircle } from "lucide-react";
+import { CheckCircle2, Download, MessageCircleQuestion, Play, RotateCcw, Upload, XCircle } from "lucide-react";
 import { api } from "../api.js";
 import { openBuild } from "../router.js";
 import { duration, timeAgo, useTick } from "../shared.jsx";
@@ -14,7 +14,7 @@ export const friendlyStep = (build) => STEP_LABELS[build.step] ?? build.step_lab
 export function attentionGroups(builds = []) {
   return {
     building: builds.filter((b) => b.status === "running"),
-    todo: builds.filter((b) => b.status === "awaiting_feedback" || needsFixing(b.status)),
+    todo: builds.filter((b) => b.status === "awaiting_answers" || b.status === "awaiting_feedback" || needsFixing(b.status)),
   };
 }
 
@@ -25,20 +25,21 @@ function testRuns(build) {
 
 export function AttentionRow({ build }) {
   const fixing = needsFixing(build.status);
+  const asking = build.status === "awaiting_answers";
   return (
-    <div className={`attention-row ${fixing ? "fixing" : "review"}`}>
+    <div className={`attention-row ${fixing ? "fixing" : asking ? "asking" : "review"}`}>
       <BuildChip description={build.description} />
       <div className="attention-main">
         <button className="attention-title clamp-1" onClick={() => openBuild(build.run_id)} title={build.description}>
           {build.description}
         </button>
         <div className="attention-sentence">
-          {fixing ? "This build stopped. Try again?" : "Ready for you to review"}
-          <span className="faint"> · {fixing ? timeAgo(build.started_at) : testRuns(build)}</span>
+          {fixing ? "This build stopped. Try again?" : asking ? "Has questions for you" : "Ready for you to review"}
+          <span className="faint"> · {fixing || asking ? timeAgo(build.step_started_at || build.started_at) : testRuns(build)}</span>
         </div>
       </div>
       <button className="primary review-btn" onClick={() => openBuild(build.run_id)}>
-        {fixing ? <><RotateCcw />Retry</> : "Review"}
+        {fixing ? <><RotateCcw />Retry</> : asking ? <><MessageCircleQuestion />Answer</> : "Review"}
       </button>
     </div>
   );
@@ -115,8 +116,24 @@ export function sitesFor(build, siteMap, registry = []) {
   return [...new Set([...(siteMap[build.run_id] ?? []), ...fromRegistry])];
 }
 
+// run_id -> the build's attached files. Build lists don't include files, so each agent's
+// details are fetched once per page load.
+const filesCache = new Map();
+function useRunFiles(runId) {
+  const [files, setFiles] = useState(() => filesCache.get(runId) ?? null);
+  useEffect(() => {
+    if (filesCache.has(runId)) return;
+    api.getRun(runId).then((run) => {
+      filesCache.set(runId, run.files ?? []);
+      setFiles(run.files ?? []);
+    }).catch(() => {});
+  }, [runId]);
+  return files;
+}
+
 export function AgentTile({ build, sites = [] }) {
   const Icon = iconFor(build.description);
+  const files = useRunFiles(build.run_id);
   return (
     <article className="agent-tile">
       <div className="agent-art" style={artStyle(build.description)}>
@@ -139,6 +156,12 @@ export function AgentTile({ build, sites = [] }) {
           <button className="primary" onClick={() => openBuild(build.run_id, "try")}><Play />Try it</button>
           <a className="btn" href={api.exportUrl(build.run_id)} title="Download the agent as a zip file"><Download />Download</a>
         </div>
+        {files?.length > 0 && (
+          <button className="link update-link" onClick={() => openBuild(build.run_id, "routine")}
+                  title={`Works with ${files.map((f) => f.filename).join(", ")}`}>
+            <Upload />Upload new version of its data
+          </button>
+        )}
       </div>
     </article>
   );

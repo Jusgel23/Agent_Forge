@@ -25,7 +25,9 @@ from pydantic_ai import *
 from pydantic_ai.messages import *
 
 code_path, trace_path = sys.argv[1], sys.argv[2]
-question = sys.argv[3] if len(sys.argv) > 3 else None
+question = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+# Form values for agents that declare `class Inputs(BaseModel)`, as a JSON file written by server.py
+inputs_path = sys.argv[4] if len(sys.argv) > 4 else None
 
 THINKING = {"anthropic_thinking": {"type": "adaptive", "display": "summarized"}}
 MAX_TRACE_BYTES = 300_000
@@ -95,10 +97,17 @@ async def ask_first_agent(q: str):
     return (await agents[0].run(q)).output
 
 
+Inputs = getattr(module, "Inputs", None)
+inputs = None
+if isinstance(Inputs, type) and issubclass(Inputs, BaseModel):
+    values = json.load(open(inputs_path, encoding="utf-8")) if inputs_path else {}
+    inputs = Inputs(**{k: v for k, v in values.items() if v not in (None, "")})
+extra = {"inputs": inputs} if inputs is not None else {}
+
 if question:
     ask = getattr(module, "ask", None)
     if ask is not None:
-        work = ask(question)
+        work = ask(question, **extra)
     elif agents:
         work = ask_first_agent(question)
     else:
@@ -107,7 +116,7 @@ else:
     main = getattr(module, "main", None)
     if main is None:
         sys.exit("There is no async main() to run.")
-    work = main()
+    work = main(**extra)
 
 try:
     output = asyncio.run(work)

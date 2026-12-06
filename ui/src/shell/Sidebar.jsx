@@ -4,7 +4,7 @@ import Brand from "../Brand.jsx";
 export const NAV = [
   { page: "home", href: "#/", label: "Home", icon: Home },
   { page: "new", href: "#/new", label: "Build", icon: Sparkles },
-  { page: "review", href: "#/review", label: "Review", icon: BadgeCheck, count: (c) => c?.awaiting_feedback },
+  { page: "review", href: "#/review", label: "Review", icon: BadgeCheck, count: (c) => (c?.awaiting_feedback ?? 0) + (c?.awaiting_answers ?? 0) },
   { page: "agents", href: "#/agents", label: "My agents", icon: Bot, count: (c) => c?.approved, quiet: true },
 ];
 

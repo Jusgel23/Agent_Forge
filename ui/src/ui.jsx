@@ -7,6 +7,7 @@ import {
 
 export const STATUS = {
   running: { label: "Building", tone: "violet" },
+  awaiting_answers: { label: "Has questions for you", tone: "magenta" },
   awaiting_feedback: { label: "Ready for review", tone: "amber" },
   approved: { label: "Done", tone: "green" },
   failed: { label: "Needs fixing", tone: "red" },
@@ -18,6 +19,7 @@ export const needsFixing = (status) => status === "failed" || status === "interr
 // Status groups for filters: "failed" also covers interrupted builds.
 export const STATUS_FILTERS = [
   { key: "running", label: "Building", tone: "violet", match: (s) => s === "running" },
+  { key: "awaiting_answers", label: "Has questions", tone: "magenta", match: (s) => s === "awaiting_answers" },
   { key: "awaiting_feedback", label: "Ready for review", tone: "amber", match: (s) => s === "awaiting_feedback" },
   { key: "approved", label: "Done", tone: "green", match: (s) => s === "approved" },
   { key: "failed", label: "Needs fixing", tone: "red", match: needsFixing },
@@ -25,6 +27,8 @@ export const STATUS_FILTERS = [
 
 // Plain-language names for the builder's steps (graph node -> label).
 export const STEP_LABELS = {
+  clarify: "Checking the request",
+  ask_user: "Your answers",
   lookup: "Checking what it already knows",
   reasoner: "Planning",
   retrieve: "Reading the docs",

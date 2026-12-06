@@ -18,7 +18,9 @@ from app.db import *
 __all__ = ["overview", "service_health"]
 
 STEP_LABELS = {
-    "lookup": "Checking what we know", "reasoner": "Planning", "retrieve": "Reading the docs",
+    "lookup": "Checking what we know", "clarify": "Checking the request", "ask_user": "Your answers",
+    "routine_prepare": "Routine: starting", "routine_step": "Routine: running a step", "routine_record": "Routine: saving",
+    "reasoner": "Planning", "retrieve": "Reading the docs",
     "coder": "Writing code", "check": "Sandbox check", "human_review": "Your review",
     "route": "Routing feedback", "prompt_specialist": "Prompt specialist",
     "tools_specialist": "Tools specialist", "agent_specialist": "Agent specialist", "merge": "Merging changes",
@@ -144,6 +146,7 @@ async def overview() -> dict:
         "counts": {
             "running": status_counts.get("running", 0),
             "awaiting_feedback": status_counts.get("awaiting_feedback", 0),
+            "awaiting_answers": status_counts.get("awaiting_answers", 0),
             "approved": status_counts.get("approved", 0),
             "failed": status_counts.get("failed", 0) + status_counts.get("interrupted", 0),
             "total": sum(status_counts.values()),

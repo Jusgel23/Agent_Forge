@@ -47,6 +47,7 @@ services:
       MAX_AUTO_FIXES: ${MAX_AUTO_FIXES:-1}
     volumes:
       - ./egress/allowlist:/srv/egress_allowlist:ro   # so the agents know which sites a run can reach
+      - uploads:/srv/uploads                          # documents you upload (PDF, CSV, XLSX)
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -81,12 +82,12 @@ services:
       RUN_TIMEOUT_S: ${RUN_TIMEOUT_S:-900}
     networks: [sandbox_net]   # internal-only network: no internet, can't reach db or api directly
     read_only: true           # root filesystem is read-only...
-    tmpfs: ["/tmp:size=64m"]  # ...except a small scratch folder in memory
+    tmpfs: ["/tmp:size=256m"] # ...except a scratch folder in memory (code + uploaded documents)
     cap_drop: [ALL]           # no Linux capabilities
     security_opt: ["no-new-privileges:true"]
     user: "65534:65534"       # runs as nobody
     pids_limit: 128           # no fork bombs
-    mem_limit: 512m
+    mem_limit: 1g             # room for pandas on uploaded spreadsheets
     cpus: 1.0
     restart: unless-stopped   # if generated code manages to kill the server, it comes back
     healthcheck:
@@ -153,3 +154,4 @@ networks:
 
 volumes:
   db_data: {}
+  uploads: {}

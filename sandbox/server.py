@@ -17,6 +17,7 @@ network has no route to the internet, the db or the api.
 Standard library only, so there is as little as possible in here.
 """
 
+import base64
 import json
 import os
 import subprocess
@@ -28,7 +29,7 @@ from http.server import *
 TIMEOUT_S = int(os.getenv("CHECK_TIMEOUT_S", "60"))
 RUN_TIMEOUT_S = int(os.getenv("RUN_TIMEOUT_S", "900"))
 EGRESS_PROXY = os.getenv("EGRESS_PROXY", "http://egress:8888")
-MAX_CODE_BYTES = 1_000_000
+MAX_REQUEST_BYTES = 80_000_000   # code plus uploaded documents (base64)
 CHILD_ENV = {
     "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
     "HOME": "/tmp",
@@ -39,10 +40,25 @@ CHILD_ENV = {
 }
 
 
-def run_check(code: str) -> dict:
+def write_files(folder: str, files: list | None) -> str:
+    """Write the build's uploaded documents into <folder>/data; returns that path. Names are
+    reduced to their base name so nothing can be written outside the folder."""
+    data_dir = os.path.join(folder, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    for f in files or []:
+        name = os.path.basename(str(f.get("name") or "")).strip()
+        if not name or name.startswith("."):
+            continue
+        with open(os.path.join(data_dir, name), "wb") as fh:
+            fh.write(base64.b64decode(f.get("data_b64") or ""))
+    return data_dir
+
+
+def run_check(code: str, files: list | None = None) -> dict:
     with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         code_path = os.path.join(folder, "agent.py")
         report_path = os.path.join(folder, "report.json")
+        data_dir = write_files(folder, files)   # top-level code may load the documents
         with open(code_path, "w", encoding="utf-8") as f:
             f.write(code)
 
@@ -50,7 +66,8 @@ def run_check(code: str) -> dict:
         try:
             proc = subprocess.run(
                 [sys.executable, "-I", "/app/check.py", code_path, report_path],
-                capture_output=True, text=True, timeout=TIMEOUT_S, cwd=folder, env=CHILD_ENV,
+                capture_output=True, text=True, timeout=TIMEOUT_S, cwd=folder,
+                env={**CHILD_ENV, "AGENT_FILES_DIR": data_dir},
             )
             exit_code, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
         except subprocess.TimeoutExpired as exc:
@@ -70,7 +87,7 @@ def run_check(code: str) -> dict:
 
 
 def run_agent(code: str, agent_model: str, api_key: str, question: str | None = None,
-              egress_token: str | None = None) -> dict:
+              egress_token: str | None = None, files: list | None = None, inputs: dict | None = None) -> dict:
     """Run the file as a script (so main() runs), or ask its agent `question` instead.
     Network access only via the proxy. The API key and the run's egress token are passed
     per run and never stored here."""
@@ -89,12 +106,18 @@ def run_agent(code: str, agent_model: str, api_key: str, question: str | None = 
     with tempfile.TemporaryDirectory(dir="/tmp") as folder:
         code_path = os.path.join(folder, "agent.py")
         trace_path = os.path.join(folder, "trace.json")
+        env["AGENT_FILES_DIR"] = write_files(folder, files)
         with open(code_path, "w", encoding="utf-8") as f:
             f.write(code)
         started = time.perf_counter()
         try:
             # trace_run.py runs main() (or asks the question) and records every message of the run
-            command = [sys.executable, "-I", "/app/trace_run.py", code_path, trace_path] + ([question] if question else [])
+            command = [sys.executable, "-I", "/app/trace_run.py", code_path, trace_path, question or ""]
+            if inputs:
+                inputs_path = os.path.join(folder, "inputs.json")
+                with open(inputs_path, "w", encoding="utf-8") as fh:
+                    json.dump(inputs, fh)
+                command.append(inputs_path)
             proc = subprocess.run(command, capture_output=True, text=True,
                                   timeout=RUN_TIMEOUT_S, cwd=folder, env=env)
             exit_code, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
@@ -122,18 +145,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in ("/check", "/run"):
             return self._send(404, {"error": "not found"})
         length = int(self.headers.get("Content-Length", 0))
-        if length > MAX_CODE_BYTES:
-            return self._send(413, {"error": "code too large"})
+        if length > MAX_REQUEST_BYTES:
+            return self._send(413, {"error": "request too large"})
         try:
             body = json.loads(self.rfile.read(length))
             code = body["code"]
         except (ValueError, KeyError, TypeError):
             return self._send(400, {"error": 'expected JSON {"code": "..."}'})
         if self.path == "/check":
-            self._send(200, run_check(code))
+            self._send(200, run_check(code, body.get("files")))
         else:
             self._send(200, run_agent(code, body.get("agent_model") or "claude-opus-5-5", body.get("api_key") or "",
-                                      (body.get("question") or "").strip() or None, body.get("egress_token")))
+                                      (body.get("question") or "").strip() or None, body.get("egress_token"),
+                                      body.get("files"), body.get("inputs") if isinstance(body.get("inputs"), dict) else None))
 
     def _send(self, status: int, body: dict):
         data = json.dumps(body).encode()

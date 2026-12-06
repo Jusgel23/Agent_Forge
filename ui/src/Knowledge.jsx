@@ -28,7 +28,7 @@ export function KnowledgeMatches({ matches, onOpenBuild }) {
   );
 }
 
-function Match({ m, onOpenBuild }) {
+export function Match({ m, onOpenBuild }) {
   return (
     <div className="kg-match">
       <div className="small">

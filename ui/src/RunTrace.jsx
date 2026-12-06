@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 import { humanizeNode, nodeHue } from "./WorkflowGraph.jsx";
+import Answer from "./Answer.jsx";
 import { Brain, MessageCircle, MessageSquareText, Package, RotateCcw, Wrench } from "lucide-react";
 
 function short(value, limit = 1200) {
@@ -79,7 +80,8 @@ function StepList({ steps }) {
             </div>
             {step.kind === "call" && <pre className="log-pre">{short(step.args)}</pre>}
             {step.kind === "result" && <pre className="log-pre">{short(step.content)}</pre>}
-            {(step.kind === "thinking" || step.kind === "text" || step.kind === "prompt" || step.kind === "retry") && (
+            {step.kind === "text" && <Answer text={step.text} className="compact" />}
+            {(step.kind === "thinking" || step.kind === "prompt" || step.kind === "retry") && (
               <div className={step.kind === "thinking" ? "thought-text" : "trace-text"}>{step.text}</div>
             )}
           </li>
