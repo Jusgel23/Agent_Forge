@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-06 — 37a5950
+**What changed:** Builds can work on uploaded PDF/CSV/XLSX files (add more files or new versions later), ask follow-up questions when a request is vague, expose run settings as a form, and run saved routines after each data update; answers render as formatted tables and text, and the build page became a simpler workspace with tabs.
+**Why:** The user wanted agents built around their own spreadsheets (e.g. a golf scorecard updated after each round), more interactive builds, and a cleaner, simpler UI.
+**Files:** `api/app/files.py`, `api/app/clarifier.py`, `api/app/routines.py`, `api/app/workflow.py`, `ui/src/RunView.jsx` and 44 more
+
 ## 2026-12-05 — ea4db75
 **What changed:** New, simpler dashboard UI (Home, Review, My agents, Under the hood; guided build page; workflow diagrams; streaming Ask Forge assistant), a dashboard API and Forge Assistant backend, and LangGraph for every workflow: approval follow-ups, Try it runs and docs ingest are graphs, and Agent Forge can now generate LangGraph workflows whose steps are Pydantic AI agents.
 **Why:** The user wanted an Archon-style dashboard that's simple to use, assistant replies that stream as plain text, and all workflows built on LangGraph.
