@@ -10,12 +10,56 @@ async function request(path, options = {}) {
     try {
       detail = (await response.json()).detail ?? detail;
     } catch {}
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    const error = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    error.status = response.status;
+    throw error;
   }
   return response.json();
 }
 
 export const api = {
+  dashboard: () => request("/dashboard"),
+  assistant: (messages) => request("/assistant", { method: "POST", body: JSON.stringify({ messages }) }),
+  // Streams the assistant's reply (Server-Sent Events over a POST, so fetch, not EventSource).
+  // Calls onDelta(text) per chunk and onStatus(text) while it looks things up.
+  assistantStream: async (messages, { onDelta, onStatus }) => {
+    const response = await fetch("/api/assistant/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages }),
+    });
+    if (!response.ok || !response.body) throw new Error(response.statusText || "stream unavailable");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const handle = (raw) => {
+      let event = "message";
+      const data = [];
+      for (const line of raw.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+      }
+      const payload = data.length ? JSON.parse(data.join("\n")) : {};
+      if (event === "delta") onDelta(payload.text ?? "");
+      else if (event === "status") onStatus?.(payload.text ?? "");
+      else if (event === "error") throw new Error(payload.message || "the assistant failed");
+      return event === "done";
+    };
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
+      let cut;
+      while ((cut = buffer.indexOf("\n\n")) >= 0) {
+        const raw = buffer.slice(0, cut);
+        buffer = buffer.slice(cut + 2);
+        if (raw.trim() && handle(raw)) {
+          reader.cancel().catch(() => {});
+          return;
+        }
+      }
+    }
+  },
   listRuns: () => request("/runs"),
   startRun: (description) => request("/runs", { method: "POST", body: JSON.stringify({ description }) }),
   sendFeedback: (runId, approved, feedback = "") =>

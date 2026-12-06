@@ -23,6 +23,12 @@ concrete plan that a developer will turn into Pydantic AI code.
 
 Write the plan in exactly these sections:
 Purpose: one sentence.
+Shape: "single agent", or "workflow" followed by its steps in order, e.g.
+  "workflow: fetch_games -> analyze_form -> write_preview". Choose a workflow (a LangGraph
+  graph whose steps are separate Pydantic AI agents or plain functions) only when the job
+  has distinct stages that benefit from separate focus: gather then analyze then write,
+  classify then route to different handlers, draft then review. A single agent with a few
+  tools is better for lookups and simple answers; don't over-split.
 Example questions: two things a user would ask this agent.
 Tools: for each tool, its name, its arguments, what it returns, and the exact data source
   (URL and the fields used). Only real, free data sources with no API key. If the agent
@@ -55,8 +61,13 @@ Rules for the code you write:
   ANTHROPIC_API_KEY (read automatically; never put a key in the code). Tools must not
   need any other API keys.
 - Use a Pydantic model as output_type when the answer has structure; otherwise plain text.
-- main() runs the agent once on a realistic question taken from the user's request,
-  and prints the result. The answer is always in result.output (for structured output:
+- Follow the plan's Shape. For a single agent use the agent outline below; for a workflow
+  use the LangGraph workflow outline (a StateGraph whose nodes call Pydantic AI agents or
+  plain functions), compiled at module level as `graph`.
+- Always define `async def ask(question: str)` that answers one question and returns the
+  final answer (a string or a Pydantic model), and `async def main()` that calls
+  ask("<a realistic question from the user's request>") and prints the result.
+- An agent's answer is always in result.output (for structured output:
   result.output.<field>). The result object itself has no output fields.
 - Tool arguments must be used. If the agent is for one fixed place or thing, the tool
   takes no argument for it.
@@ -91,7 +102,7 @@ agent = Agent(
 @agent.tool_plain                       # tool that needs no shared state
 async def <tool_name>(<arg>: <type>) -> <type>:
     \"\"\"<What the tool does. The model reads this to decide when to call it.>\"\"\"
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:   # many APIs redirect
         response = await client.get("<real API url>", params={{<query params>}})
         response.raise_for_status()
         return <the useful part of response.json()>
@@ -99,9 +110,60 @@ async def <tool_name>(<arg>: <type>) -> <type>:
 # Use @agent.tool with a first argument `ctx: RunContext[<DepsType>]` only when a tool
 # needs shared state passed in with agent.run(..., deps=...).
 
+async def ask(question: str):
+    result = await agent.run(question)
+    return result.output
+
 async def main():
-    result = await agent.run("<a realistic question from the user's request>")
-    print(result.output)
+    print(await ask("<a realistic question from the user's request>"))
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+LangGraph workflow outline (only when the plan's Shape is "workflow"). Same rules: replace
+every <...>; tools on the agents work exactly as above.
+```python
+import asyncio
+import os
+from typing import TypedDict
+
+from pydantic_ai import Agent
+from pydantic_ai.models.anthropic import AnthropicModel
+from langgraph.graph import StateGraph, START, END
+
+model = AnthropicModel(os.getenv("AGENT_MODEL", "claude-opus-5-5"))
+
+class State(TypedDict, total=False):
+    question: str
+    <intermediate_field>: <type>       # what one step hands to the next
+    answer: str
+
+<first_agent> = Agent(model, instructions="<what this step does>")     # add tools as needed
+<second_agent> = Agent(model, instructions="<what this step does>")
+
+async def <first_step>(state: State) -> dict:
+    result = await <first_agent>.run(state["question"])
+    return {{"<intermediate_field>": result.output}}     # return only the keys you change
+
+async def <second_step>(state: State) -> dict:
+    result = await <second_agent>.run(f"<instruction using {{state['<intermediate_field>']}}>")
+    return {{"answer": result.output}}
+
+builder = StateGraph(State)
+builder.add_node("<first_step>", <first_step>)
+builder.add_node("<second_step>", <second_step>)
+builder.add_edge(START, "<first_step>")
+builder.add_edge("<first_step>", "<second_step>")   # or add_conditional_edges(...) to branch
+builder.add_edge("<second_step>", END)
+graph = builder.compile()
+
+async def ask(question: str):
+    final = await graph.ainvoke({{"question": question}})
+    return final["answer"]
+
+async def main():
+    print(await ask("<a realistic question from the user's request>"))
 
 if __name__ == "__main__":
     asyncio.run(main())

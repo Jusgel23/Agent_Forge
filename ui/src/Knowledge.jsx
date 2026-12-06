@@ -2,7 +2,9 @@
 // (capabilities -> endpoints -> sites, and the approved agents that proved them).
 
 import { useEffect, useState } from "react";
+import { Brain, Link2, RefreshCw, Search, Workflow } from "lucide-react";
 import { api } from "./api.js";
+import { IconChip } from "./ui.jsx";
 
 // On a build: what the knowledge graph matched before the planner started
 export function KnowledgeMatches({ matches, onOpenBuild }) {
@@ -88,10 +90,10 @@ export function KnowledgeSection({ onOpenBuild }) {
   return (
     <div className="panel knowledge">
       <div className="panel-head">
-        <h3>Knowledge graph</h3>
+        <div className="card-title"><IconChip icon={Brain} tone="teal" size="sm" /><h3>Knowledge graph</h3></div>
         <button className="small-btn" disabled={busy} onClick={rebuild}
                 title="Re-learn from every approved build whose current revision ran successfully">
-          {busy ? "Learning…" : "Rebuild from approved builds"}
+          <RefreshCw className={busy ? "spin" : ""} />{busy ? "Learning…" : "Rebuild from approved builds"}
         </button>
       </div>
       <p className="muted small">
@@ -100,7 +102,8 @@ export function KnowledgeSection({ onOpenBuild }) {
         {graph && ` ${graph.counts.capability} capabilities · ${graph.counts.endpoint} endpoints · ${graph.counts.site} sites · ${graph.counts.agent} agents.`}
       </p>
 
-      <div className="row">
+      <div className="row kg-search">
+        <Search className="kg-search-icon" aria-hidden="true" />
         <input className="question" value={query} onChange={(e) => setQuery(e.target.value)}
                onKeyDown={(e) => e.key === "Enter" && query.trim() && search()}
                placeholder="Try a request, e.g. “who scored for the Oilers last night”" />
@@ -113,27 +116,33 @@ export function KnowledgeSection({ onOpenBuild }) {
       )}
       {error && <p className="error">{error}</p>}
 
-      {graph?.capabilities.map((c) => (
-        <div key={c.name} className="kg-capability">
-          <div><strong>{c.name}</strong> <span className="muted small">{c.description}</span></div>
-          {c.endpoints.map((e) => (
-            <div key={e.endpoint} className="small kg-endpoint">
-              <code>{e.endpoint}</code> {e.purpose}
+      {graph?.capabilities.length > 0 && <div className="kg-grid">
+        {graph.capabilities.map((c) => (
+          <div key={c.name} className="kg-card">
+            <div className="kg-card-head">
+              <IconChip icon={Workflow} tone="teal" size="sm" />
+              <strong className="clamp-2">{c.name}</strong>
             </div>
-          ))}
-          {c.agents.length > 0 && (
-            <div className="small muted">
-              Proven by:{" "}
-              {c.agents.map((a, i) => (
-                <span key={a.run_id}>
-                  {i > 0 && ", "}
-                  <button className="link inline" onClick={() => onOpenBuild(a.run_id)}>{a.description}</button>
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      ))}
+            <div className="small muted clamp-3">{c.description}</div>
+            {c.endpoints.map((e) => (
+              <div key={e.endpoint} className="small kg-endpoint">
+                <Link2 aria-hidden="true" /><span><code>{e.endpoint}</code> {e.purpose}</span>
+              </div>
+            ))}
+            {c.agents.length > 0 && (
+              <div className="small muted kg-proven">
+                Proven by:{" "}
+                {c.agents.map((a, i) => (
+                  <span key={a.run_id}>
+                    {i > 0 && ", "}
+                    <button className="link inline" onClick={() => onOpenBuild(a.run_id)}>{a.description}</button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>}
     </div>
   );
 }

@@ -4,28 +4,46 @@ An AI agent that builds other AI agents (inspired by the original Python version
 Everything runs in Docker. The agents use Claude (Anthropic API); docs search uses a small
 embedding model that runs inside the api container (no local LLMs, no GPU needed).
 
-**Status: all 5 steps done (web UI, MCP server) on Claude.** Describe an agent; a LangGraph workflow plans it, writes it
-(using the current Pydantic AI docs), checks it in a locked-down sandbox, then pauses for your
-feedback. You can **run the agent for real** in the sandbox. Feedback goes to specialist agents
-that revise only the parts it touches, until you approve. Everything is logged to Postgres.
+**What it does.** Describe an agent in plain English. Agent Forge checks what it already knows,
+plans it, writes it with the current Pydantic AI docs, checks it in a locked-down sandbox, and waits
+for you. You can **run it for real**, ask it questions, give feedback until it's right, and approve it.
+Simple jobs become a single Pydantic AI agent; jobs with stages become a **LangGraph workflow** whose
+steps are Pydantic AI agents. Everything is logged to Postgres.
+
+## LangGraph
+
+Every workflow in Agent Forge is a LangGraph graph, checkpointed in Postgres (schema `langgraph`):
 
 ```
+Build (api/app/workflow.py)
 START -> lookup -> reasoner -> retrieve -> coder -> check --+-- failed, retries left --> coder
-                                                   +-- otherwise --> human_review
-human_review (waits for you) --+-- approved --> END
-                               +-- feedback --> route
+                                                             +-- otherwise --> human_review
+human_review (interrupt: waits for you) --+-- approved --> register_sites -> learn -> END
+                                          +-- feedback --> route
 route --+-- "rewrite" --> coder
         +-- prompt / tools / agent specialists (only those needed, in parallel)
               --> merge --+-- merged --> check
                           +-- couldn't merge --> coder
+
+Try it run (api/app/executor.py)   START -> tryit_prepare -> tryit_execute -> tryit_record -> END
+Docs ingest (api/app/ingest.py)    START -> load_index -> process_pages -> prune -> END (per source)
 ```
 
-**Specialists (step 4).** The router (a short model call) decides which parts your feedback is
-about. Each specialist sees only its part of the file and returns only that part, which is
-much less to generate than a full rewrite.
-`merge.py` splices the parts back in without a model call. It applies only definitions that
-actually changed, whichever specialist wrote them, so a specialist echoing unchanged code can't
-undo another's fix. Anything it can't merge falls back to a full rewrite by the coder.
+Pydantic AI runs the individual agents inside the nodes (planner, coder, router, specialists).
+Because every step is checkpointed, a build can pause for review indefinitely, resume after an api
+restart, be retried from the failed step, or be reopened after approval.
+
+**Generated workflows.** The planner picks a shape: "single agent" for lookups and simple answers,
+or "workflow: step -> step -> step" when a job has distinct stages (gather, analyze, write). The
+coder then writes a LangGraph `StateGraph` (compiled as `graph`) whose nodes call Pydantic AI agents.
+Every generated file has `ask(question)` and `main()`. The sandbox recognises compiled graphs and
+records their shape (shown as a diagram on the build page), and run traces tag each step with the
+graph node and agent that ran it.
+
+**Specialists.** The router (a short model call) decides which parts your feedback is about. Each
+specialist sees only its part of the file and returns only that part. `merge.py` splices the parts
+back in without a model call, applying only definitions that actually changed; anything it can't
+merge falls back to a full rewrite by the coder.
 
 ## Layout
 
@@ -43,7 +61,9 @@ sandbox/                  checker container: server.py (HTTP), check.py (syntax,
                           trace_run.py (runs main() or asks a question, records the run trace)
 mcp/                      MCP server (server.py): Agent Forge as tools for Claude Code / Claude Desktop
 ui/                       React (Vite) app, built to static files and served by nginx (nginx.conf
-                          forwards /api/* to the api). src/: App, RunView (live build), LogsView, NewBuild
+                          forwards /api/* to the api). src/: App + shell/ (sidebar, assistant),
+                          pages/ (Home, Review, My agents, Under the hood), RunView (build page),
+                          WorkflowGraph, RunTrace, Thinking, Knowledge, charts/
 api/
   Dockerfile, requirements.txt
   app/
@@ -66,6 +86,8 @@ api/
     ingest.py   the ingest job: download docs, chunk, embed, store (python -m app.ingest)
     embeddings.py  text -> vectors (fastembed, in-process; model baked into the image)
     docs_search.py similarity search over docs.chunks
+    dashboard.py numbers for the UI (health, spend, builds, activity, charts) in one call
+    assistant.py Forge Assistant: chat agent with tools over Agent Forge (streams replies)
     main.py     FastAPI routes
 ```
 
@@ -84,35 +106,31 @@ with a low spend limit: generated agents hold that key while they run.
 
 Then open **http://localhost:3000**:
 
-1. **+ New build**: describe the agent and click Start build.
-2. Watch it live: each step (planning, reading docs, writing code, sandbox check...) appears as
-   it happens, with timings. The plan, the code and the sandbox result fill in as they're ready.
-3. When it says **needs review**, type what to change and click **Send feedback**, or click **Approve**.
-   Specific instructions work best ("in get_weather, also return X").
-4. **Try it** runs the agent for real in the sandbox: leave the box empty to run its `main()`, or
-   type a question (try edge cases: "a city that doesn't exist") to ask the agent that instead.
-   Each run records a **run trace**: the question, Claude's thinking (when it reasons), every tool
-   call with its arguments and result, retries, the final answer, and tokens/cost per model call.
-   It's kept even if the run crashes. If it crashes, **Use as feedback** turns the error into
-   feedback for the next revision.
-5. **Thinking** shows Claude's summarized reasoning for every model call (planner, coder,
-   specialists), with time, tokens and estimated cost. The header shows the build's total cost so far.
-6. **Download .zip** (on the Code panel) exports `agent.py`, `requirements.txt` and a README, ready
-   to run outside Agent Forge.
-7. Approved builds can be reopened with more feedback; failed builds can be retried from the failed step.
-8. The **Logs** tab shows everything recorded for the run: steps, model calls (with full prompts),
-   tool calls, sandbox checks, feedback and errors.
+- **Home**: type what you want to build and press Start. Below: **Needs your attention** (builds
+  ready for review, or ones that stopped) and **Your agents** (approved ones, with Try it and Download).
+- **The build page** walks you through it: **1 What it will do** (the plan, and for workflows a
+  diagram of the steps), **2 Try it** (run it, or ask it a question; see the answer and, under
+  "See how it got this answer", every step, tool call and thinking), **3 Happy with it?** (Approve,
+  or say what to change; specific instructions work best). **Details** (closed by default) has the
+  code with Copy and Download .zip, the safety check, the sites it can reach, what it already knew,
+  Claude's thinking, and the full logs.
+- **Review** and **My agents** list builds waiting on you and your approved agents.
+- **Under the hood**: Insights (token, spend and cost-by-role charts), Activity, Knowledge, Sites,
+  All builds, and System (service health and integrations).
+- **Ask Forge** (bottom right): a chat assistant that can tell you what needs review, explain a
+  build, check spend, search what Agent Forge knows, or start a build. Replies stream in as plain text.
+
+Approved builds can be reopened with more feedback; failed or interrupted builds can be retried from
+where they stopped. Statuses: Building, Ready for review, Done, Needs fixing. The spend line uses
+`MONTHLY_BUDGET_USD` from `.env` (default 25).
 
 The same API is at http://localhost:8000/docs (`POST /runs`, `GET /runs/{id}`, `GET /runs/{id}/events`
-for live updates, `POST /runs/{id}/feedback`).
-
-If the api restarts mid-build, the build resumes from its last completed step on startup
-(LangGraph checkpoints every step in Postgres).
+for live updates, `POST /runs/{id}/feedback`, `GET /dashboard`, `POST /assistant/stream`).
 
 A first pass takes under a minute; a revision a few seconds to a minute.
 
 **Sandbox.** Every revision is checked offline: syntax, undefined names, imports, an Agent and an
-async `main()` exist, no empty `output_type=BaseModel`. **Run** executes the agent for real with
+async `main()` exist (an Agent or a compiled LangGraph graph), no empty `output_type=BaseModel`. **Run** executes the agent for real with
 network access only through the egress proxy, which allows:
 - the default sites in `egress/allowlist` (the Claude API, Wikipedia, Open-Meteo, TVmaze),
 - the **egress registry**: sites validated by approved agents, available to every agent, and
@@ -122,7 +140,7 @@ network access only through the egress proxy, which allows:
 
 A site joins the registry when you **approve a build whose current revision ran successfully**
 and uses the site. The planner and coder are then told about it as a proven option. The **Sites
-agents can reach** page (sidebar) lists the registry, where each site came from, and lets you remove
+agents can reach** list (Under the hood > Sites) shows the registry, where each site came from, and lets you remove
 one (removed sites aren't re-added automatically).
 
 URLs the code builds at runtime, internal names (`db`, `api`, ...) and raw IP addresses are always

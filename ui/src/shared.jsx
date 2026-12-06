@@ -1,15 +1,18 @@
 import { useEffect, useState } from "react";
+import { Check, Copy } from "lucide-react";
+import { StatusPill } from "./ui.jsx";
 
 export function StatusBadge({ status }) {
-  const label = { awaiting_feedback: "needs review" }[status] ?? status;
-  return <span className={`badge badge-${status}`}>{label}</span>;
+  return <StatusPill status={status} />;
 }
 
 export function timeAgo(iso) {
+  if (!iso) return "";
   const seconds = (Date.now() - new Date(iso).getTime()) / 1000;
   if (seconds < 60) return "just now";
   if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)} h ago`;
+  if (seconds < 7 * 86400) return `${Math.floor(seconds / 86400)} d ago`;
   return new Date(iso).toLocaleDateString();
 }
 
@@ -36,6 +39,6 @@ export function CopyButton({ text }) {
       navigator.clipboard.writeText(text);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    }}>{copied ? "Copied" : "Copy"}</button>
+    }}>{copied ? <Check /> : <Copy />}{copied ? "Copied" : "Copy"}</button>
   );
 }

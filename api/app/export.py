@@ -21,6 +21,8 @@ def _requirements(code: str, model_output: str | None) -> str:
         packages.append("pydantic-ai-slim[anthropic]")
     if re.search(r"^\s*(from|import) httpx\b", code, re.M) and "httpx" not in names:
         packages.append("httpx")
+    if re.search(r"^\s*(from|import) langgraph\b", code, re.M) and "langgraph" not in names:
+        packages.append("langgraph")
     # pydantic-ai-slim alone has no Claude client; make sure the anthropic extra is there
     packages = [("pydantic-ai-slim[anthropic]" if p.lower().replace("_", "-") in ("pydantic-ai-slim", "pydantic-ai")
                  else p) for p in packages]

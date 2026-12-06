@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     # separate key with a low spend limit is safer. Empty = use anthropic_api_key.
     agent_run_api_key: str = ""
     model_timeout_s: float = 600
+    monthly_budget_usd: float = 25.0   # for the dashboard's spend card
 
     # USD per million tokens (input, output), for the cost estimates in the UI. Cache
     # reads bill at a tenth of input. Update if prices change.

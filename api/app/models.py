@@ -6,6 +6,7 @@ It times the call and writes a logs.model_calls row.
 """
 
 import time
+from contextlib import *
 
 from pydantic_ai.messages import *
 from pydantic_ai.models.anthropic import *
@@ -48,6 +49,31 @@ class LoggedModel(WrapperModel):
             output_tokens=response.usage.output_tokens,
         )
         return response
+
+
+    @asynccontextmanager
+    async def request_stream(self, messages, model_settings, model_request_parameters, run_context=None):
+        """Streamed calls (the assistant chat) are logged the same way, once the stream ends."""
+        prompt = ModelMessagesTypeAdapter.dump_python(messages, mode="json")
+        started = time.perf_counter()
+        try:
+            async with super().request_stream(messages, model_settings, model_request_parameters,
+                                              run_context) as stream:
+                yield stream
+        except Exception as exc:
+            await log_model_call(agent=self.agent_name, model=self.model_name, prompt=prompt,
+                                 latency_ms=int((time.perf_counter() - started) * 1000), error=repr(exc))
+            raise
+        response = stream.get()
+        thinking = "\n\n".join(p.content for p in response.parts if isinstance(p, ThinkingPart) and p.content)
+        await log_model_call(
+            agent=self.agent_name, model=response.model_name or self.model_name, prompt=prompt,
+            response=ModelMessagesTypeAdapter.dump_python([response], mode="json"),
+            response_text=response.text, thinking=thinking or None,
+            cost_usd=estimate_cost(self.model_name, response.usage),
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            input_tokens=response.usage.input_tokens, output_tokens=response.usage.output_tokens,
+        )
 
 
 def estimate_cost(model: str, usage) -> float | None:

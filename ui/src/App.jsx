@@ -1,62 +1,80 @@
-// Layout: run list on the left; on the right the "new build" form, the Sites page, or one
-// run with two tabs: Build (live progress, plan, code, feedback) and Logs.
+// App shell: sidebar on the left, the routed page in the middle, and the floating
+// "Ask Forge" assistant. The dashboard payload is fetched here (every 10 s) and shared by
+// every page and the sidebar badges.
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api.js";
-import RunList from "./RunList.jsx";
 import NewBuild from "./NewBuild.jsx";
-import RunView from "./RunView.jsx";
-import LogsView from "./LogsView.jsx";
-import SitesView from "./SitesView.jsx";
+import { openBuild, useRoute } from "./router.js";
+import AssistantPanel from "./shell/AssistantPanel.jsx";
+import Sidebar from "./shell/Sidebar.jsx";
+import Home from "./pages/Home.jsx";
+import { BuildDetail } from "./pages/Builds.jsx";
+import { AgentsPage, ReviewPage } from "./pages/Lists.jsx";
+import SystemPage from "./pages/System.jsx";
 
-const NEW = null;
-const SITES = "sites";
+const ASSISTANT_KEY = "forge.assistant.open.v2";
+
+function useDashboard() {
+  const [dash, setDash] = useState(null);
+  const [error, setError] = useState(null);
+  const refresh = useCallback(() => api.dashboard().then((d) => { setDash(d); setError(null); }).catch((e) => setError(e.message)), []);
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(refresh, 10000);
+    return () => clearInterval(timer);
+  }, [refresh]);
+  return { dash, error, refresh };
+}
+
+function useAssistantOpen() {
+  const [open, setOpen] = useState(() => localStorage.getItem(ASSISTANT_KEY) === "1");
+  useEffect(() => localStorage.setItem(ASSISTANT_KEY, open ? "1" : "0"), [open]);
+  return [open, setOpen];
+}
 
 export default function App() {
-  const [runs, setRuns] = useState([]);
-  const [selected, setSelected] = useState(NEW); // a run_id, NEW, or SITES
-  const [tab, setTab] = useState("build");
+  const route = useRoute();
+  const { page, parts, query } = route;
+  const { dash, error, refresh } = useDashboard();
+  const [assistantOpen, setAssistantOpen] = useAssistantOpen();
+  const mainRef = useRef(null);
 
-  const refreshRuns = () => api.listRuns().then(setRuns).catch(() => {});
+  // Every route change (a new route object per hash change) starts at the top.
+  useEffect(() => { mainRef.current?.scrollTo(0, 0); }, [route]);
 
-  useEffect(() => {
-    refreshRuns();
-    const timer = setInterval(refreshRuns, 10000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const open = (runId) => {
-    setSelected(runId);
-    setTab("build");
+  // Clicking the link for the page you're already on: no hash change happens, so show a
+  // response instead: back to the top and fresh data.
+  const samePage = () => {
+    mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    refresh();
   };
+
+  const started = (id) => { refresh(); openBuild(id); };
+
+  let content;
+  let navPage = page;
+  if (page === "builds" && parts[0]) {
+    content = <BuildDetail runId={parts[0]} section={parts[1]} onChange={refresh} />;
+    navPage = null;
+  } else if (page === "new") content = <NewBuild onStarted={started} />;
+  else if (page === "review") content = <ReviewPage dash={dash} />;
+  else if (page === "agents") content = <AgentsPage dash={dash} />;
+  else if (page === "system") content = <SystemPage dash={dash} query={query} />;
+  else {
+    content = <Home dash={dash} onStarted={started} />;
+    navPage = "home";
+  }
 
   return (
     <div className="app">
-      <aside className="sidebar">
-        <h1>Agent Forge</h1>
-        <button className="primary wide" onClick={() => setSelected(NEW)}>+ New build</button>
-        <button className={`wide nav-link ${selected === SITES ? "active" : ""}`} onClick={() => setSelected(SITES)}>
-          Sites agents can reach
-        </button>
-        <RunList runs={runs} selected={selected} onSelect={open} />
-      </aside>
-      <main className="main">
-        {selected === NEW ? (
-          <NewBuild onStarted={(runId) => { refreshRuns(); open(runId); }} />
-        ) : selected === SITES ? (
-          <SitesView onOpenBuild={open} />
-        ) : (
-          <>
-            <nav className="tabs">
-              <button className={tab === "build" ? "active" : ""} onClick={() => setTab("build")}>Build</button>
-              <button className={tab === "logs" ? "active" : ""} onClick={() => setTab("logs")}>Logs</button>
-            </nav>
-            {tab === "build"
-              ? <RunView key={selected} runId={selected} onChange={refreshRuns} onOpenBuild={open} />
-              : <LogsView key={selected} runId={selected} />}
-          </>
-        )}
+      <Sidebar page={navPage} counts={dash?.counts} degraded={dash ? dash.health_ok < dash.health.length : false}
+               onSamePage={samePage} />
+      <main className="main" ref={mainRef}>
+        {error && !dash && <div className="notice bad">Couldn't reach Agent Forge: {error}</div>}
+        {content}
       </main>
+      <AssistantPanel open={assistantOpen} onToggle={() => setAssistantOpen((o) => !o)} builds={dash?.builds} />
     </div>
   );
 }

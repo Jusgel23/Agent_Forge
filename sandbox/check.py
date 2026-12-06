@@ -73,12 +73,26 @@ report["stage"] = "structure"
 from pydantic_ai import *  # imported late so a broken install fails in stage 3, not here
 
 agents = [value for value in vars(module).values() if isinstance(value, Agent)]
+# A LangGraph workflow: a compiled graph (anything with get_graph() and ainvoke()) at module level
+graphs = [value for value in vars(module).values()
+          if hasattr(value, "get_graph") and hasattr(value, "ainvoke") and not isinstance(value, type)]
 report["agents"] = len(agents)
-if not agents:
-    report["errors"].append("No pydantic_ai Agent is defined at module level.")
+report["kind"] = "workflow" if graphs else "agent"
+if graphs:
+    try:
+        shape = graphs[0].get_graph()
+        report["graph"] = {"nodes": list(shape.nodes),
+                           "edges": [[e.source, e.target, bool(e.conditional)] for e in shape.edges]}
+    except Exception as exc:
+        report["warnings"].append(f"Couldn't read the workflow's shape: {exc!r}")
+if not agents and not graphs:
+    report["errors"].append("No pydantic_ai Agent or compiled LangGraph graph is defined at module level.")
 main = getattr(module, "main", None)
 if main is None or not inspect.iscoroutinefunction(main):
     report["errors"].append("There is no `async def main()`.")
+ask = getattr(module, "ask", None)
+if ask is None or not inspect.iscoroutinefunction(ask):
+    report["warnings"].append("There is no `async def ask(question)`; Ask in the UI will call the first agent directly.")
 
 if not report["errors"]:
     report["ok"], report["stage"] = True, "passed"

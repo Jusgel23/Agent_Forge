@@ -14,8 +14,10 @@ import hashlib
 import re
 import sys
 import time
+import typing
 
 import httpx
+from langgraph.graph import *
 
 from app.config import *
 from app.db import *
@@ -204,47 +206,89 @@ async def store_page(source: str, url: str, markdown: str) -> tuple[int, int, in
 
 # ---------- main ----------
 
-async def ingest_source(client: httpx.AsyncClient, name: str, config: dict) -> None:
-    urls = page_urls(await fetch(client, config["index"]), config["include"])
-    print(f"[{name}] {len(urls)} pages (embedding with {settings.embed_model_id})", flush=True)
-    if not urls:   # index changed or site down: change nothing rather than delete everything
-        print(f"[{name}] FAILED: no pages found in {config['index']}; skipping", file=sys.stderr, flush=True)
-        return
-    semaphore = asyncio.Semaphore(FETCH_CONCURRENCY)
-    totals = [0, 0, 0]
+# The ingest is a LangGraph graph, run once per source:
+#     START -> load_index --+-- pages found --> process_pages -> prune -> END
+#                           +-- none (site down / index changed) --> END   (change nothing)
+# It's idempotent, so it needs no checkpointer: a re-run skips what's already stored.
 
-    async def one(n: int, url: str):
+class IngestState(typing.TypedDict, total=False):
+    source: str
+    urls: list           # pages to ingest, from the source's llms.txt index
+    totals: dict         # added / unchanged / removed chunks
+    dropped: int         # chunks from pages no longer in the index
+
+
+def _client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=60, headers=HEADERS, follow_redirects=True)
+
+
+async def load_index(state: IngestState):
+    config = SOURCES[state["source"]]
+    async with _client() as client:
+        urls = page_urls(await fetch(client, config["index"]), config["include"])
+    print(f"[{state['source']}] {len(urls)} pages (embedding with {settings.embed_model_id})", flush=True)
+    if not urls:
+        print(f"[{state['source']}] FAILED: no pages found in {config['index']}; skipping", file=sys.stderr, flush=True)
+    return {"urls": urls}
+
+
+async def process_pages(state: IngestState):
+    """Download, chunk, embed and store every page (unchanged chunks are skipped)."""
+    name, urls = state["source"], state["urls"]
+    semaphore = asyncio.Semaphore(FETCH_CONCURRENCY)
+    totals = {"added": 0, "unchanged": 0, "removed": 0}
+
+    async def one(client, n: int, url: str):
         try:
             async with semaphore:   # limits both downloads and embedding requests in flight
                 markdown = await fetch(client, url)
                 added, kept, removed = await store_page(name, url, markdown)
-            for i, value in enumerate((added, kept, removed)):
-                totals[i] += value
+            totals["added"] += added
+            totals["unchanged"] += kept
+            totals["removed"] += removed
             print(f"[{name}] {n}/{len(urls)} +{added} ={kept} -{removed}  {url}", flush=True)
         except Exception as exc:
             print(f"[{name}] FAILED {url}: {exc!r}", file=sys.stderr, flush=True)
             await log_error(f"ingest.{name}", exc)
 
-    await asyncio.gather(*(one(n, u) for n, u in enumerate(urls, 1)))
+    async with _client() as client:
+        await asyncio.gather(*(one(client, n, u) for n, u in enumerate(urls, 1)))
+    return {"totals": totals}
 
-    # Pages that are no longer in the index (or no longer match the filter): drop their chunks
+
+async def prune(state: IngestState):
+    """Drop chunks from pages that are no longer in the index (or no longer match the filter)."""
     async with pool.connection() as conn:
         cursor = await conn.execute(
             "DELETE FROM docs.chunks WHERE source = %s AND embed_model = %s AND NOT (url = ANY(%s))",
-            (name, settings.embed_model_id, urls)
-        )
+            (state["source"], settings.embed_model_id, state["urls"]))
         dropped = cursor.rowcount
-    print(f"[{name}] done: {totals[0]} added, {totals[1]} unchanged, {totals[2]} removed, "
+    t = state["totals"]
+    print(f"[{state['source']}] done: {t['added']} added, {t['unchanged']} unchanged, {t['removed']} removed, "
           f"{dropped} from dropped pages", flush=True)
+    return {"dropped": dropped}
+
+
+def build_ingest_graph():
+    graph = StateGraph(IngestState)
+    graph.add_node("load_index", load_index)
+    graph.add_node("process_pages", process_pages)
+    graph.add_node("prune", prune)
+    graph.add_edge(START, "load_index")
+    # no pages: the site is down or its index changed shape; change nothing rather than delete everything
+    graph.add_conditional_edges("load_index", lambda s: "process_pages" if s["urls"] else END, ["process_pages", END])
+    graph.add_edge("process_pages", "prune")
+    graph.add_edge("prune", END)
+    return graph.compile()
 
 
 async def main() -> None:
     started = time.perf_counter()
     await open_db()
     try:
-        async with httpx.AsyncClient(timeout=60, headers=HEADERS, follow_redirects=True) as client:
-            for name, config in SOURCES.items():
-                await ingest_source(client, name, config)
+        ingest = build_ingest_graph()
+        for name in SOURCES:
+            await ingest.ainvoke({"source": name})
         async with pool.connection() as conn:
             cursor = await conn.execute(
                 "SELECT embed_model, source, count(*) FROM docs.chunks GROUP BY 1, 2 ORDER BY 1, 2")

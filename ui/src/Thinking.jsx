@@ -1,6 +1,8 @@
 // What Claude thought at each step: the summarized thinking the API returns for every
 // model call, plus the start of what it answered. The newest call is open.
 
+import { Sparkles } from "lucide-react";
+
 const AGENT_LABELS = {
   reasoner: "Planner",
   coder: "Coder",
@@ -14,7 +16,7 @@ export default function ThinkingPanel({ calls, live }) {
   return (
     <details className="panel thinking" open>
       <summary>
-        <h3>Thinking</h3>
+        <Sparkles className="h-icon" aria-hidden="true" /><h3>Thinking</h3>
         <span className="muted small"> · {calls.length} model call{calls.length === 1 ? "" : "s"}{live ? " · live" : ""}</span>
       </summary>
       <p className="muted small">

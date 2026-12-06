@@ -3,6 +3,7 @@
 
 import { Fragment, useEffect, useState } from "react";
 import { api } from "./api.js";
+import { RefreshCw } from "lucide-react";
 
 export default function LogsView({ runId }) {
   const [logs, setLogs] = useState(null);
@@ -12,13 +13,13 @@ export default function LogsView({ runId }) {
   useEffect(() => { load(); }, [runId]);
 
   if (error) return <p className="error">{error}</p>;
-  if (!logs) return <p className="muted">Loading…</p>;
+  if (!logs) return <section className="logs">{[0, 1, 2].map((i) => <div key={i} className="panel"><span className="skeleton" style={{ height: 14, width: "30%" }} /><span className="skeleton mt" style={{ height: 80 }} /></div>)}</section>;
 
   return (
     <section className="logs">
       <div className="row">
-        <span className="muted small">Run {runId}</span>
-        <button className="small-btn" onClick={load}>Refresh</button>
+        <span className="muted small mono">Run {runId}</span>
+        <button className="small-btn" onClick={load}><RefreshCw />Refresh</button>
       </div>
 
       <LogTable title="Graph steps" rows={logs.graph_steps}
@@ -56,9 +57,9 @@ function LogTable({ title, rows, columns, detail }) {
   const [open, setOpen] = useState(null);
   return (
     <div className="panel">
-      <h3>{title} <span className="muted small">({rows.length})</span></h3>
+      <div className="card-title"><h3>{title}</h3><span className="count-chip">{rows.length}</span></div>
       {rows.length === 0 ? <p className="muted small">None.</p> : (
-        <table>
+        <div className="table-wrap"><table>
           <thead><tr>{columns.map(([key, label]) => <th key={key}>{label}</th>)}</tr></thead>
           <tbody>
             {rows.map((row) => (
@@ -75,7 +76,7 @@ function LogTable({ title, rows, columns, detail }) {
               </Fragment>
             ))}
           </tbody>
-        </table>
+        </table></div>
       )}
     </div>
   );

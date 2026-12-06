@@ -1,4 +1,5 @@
 """Runs a build's latest code for real, in the sandbox (on demand, from the UI's Run button).
+It's a small LangGraph graph (prepare -> execute -> record), checkpointed and logged like the build.
 
 Either runs the agent's main(), or asks the agent a question you type. The sandbox
 executes it with network access only through the egress allowlist proxy. A run happens
@@ -12,8 +13,10 @@ import datetime
 import re
 import secrets
 import types
+import typing
 
 import httpx
+from langgraph.graph import *
 from psycopg.rows import *
 
 from app.allowlist import *
@@ -22,6 +25,7 @@ from app.db import *
 from app.logs import *
 from app.models import *
 from app.registry import *
+from app.workflow import *
 
 __all__ = ["RUN_COMMAND", "start_execution", "execution_state", "egress_hosts"]
 
@@ -41,34 +45,87 @@ def _command(revision: int, question: str | None) -> str:
     return f"{ASK_COMMAND} (revision {revision}): {question}" if question else f"{RUN_COMMAND} (revision {revision})"
 
 
-async def _execute(run_id, code: str, revision: int, question: str | None) -> None:
-    current_run_id.set(run_id)
-    # This run may reach the hosts written in its code, plus the egress registry (and the
-    # default sites, which the proxy knows itself). Register
-    # them under a fresh token for the egress proxy; it's forgotten when the run ends.
+# ---------- the Try it graph:  START -> tryit_prepare -> tryit_execute -> tryit_record -> END ----------
+
+class TryItState(typing.TypedDict, total=False):
+    code: str
+    revision: int
+    question: str | None
+    token: str           # one-time egress token for this run
+    hosts: list          # sites this run may reach (beyond the defaults)
+    result: dict         # what the sandbox returned
+    cost_usd: float | None
+
+
+async def tryit_prepare(state: TryItState):
+    """Work out which sites this run may reach: the hosts written in its code, plus the egress
+    registry (the proxy knows the default sites itself). Register them under a fresh token."""
     token = secrets.token_urlsafe(18)
-    _egress_tokens[token] = list(dict.fromkeys(hosts_in_code(code) + registered_hosts()))
+    hosts = list(dict.fromkeys(hosts_in_code(state["code"]) + registered_hosts()))
+    _egress_tokens[token] = hosts
+    return {"token": token, "hosts": hosts}
+
+
+async def tryit_execute(state: TryItState):
+    """Run main(), or ask the agent the question, in the sandbox."""
     try:
         async with httpx.AsyncClient(timeout=None, proxy=settings.sandbox_proxy) as client:   # sandbox enforces its own limit
             response = await client.post(f"{settings.sandbox_url}/run", json={
-                "code": code,
-                "question": question,
+                "code": state["code"],
+                "question": state.get("question"),
                 "agent_model": settings.agent_model,
                 "api_key": settings.agent_run_api_key or settings.anthropic_api_key,
-                "egress_token": token,
+                "egress_token": state["token"],
             })
             response.raise_for_status()
             result = response.json()
     except Exception as exc:
         result = {"exit_code": None, "stdout": "", "stderr": f"Could not run in the sandbox: {exc!r}",
                   "duration_ms": None}
-        await log_error("executor", exc)
+        await log_error("tryit.execute", exc)
+    finally:
+        _egress_tokens.pop(state["token"], None)   # the token dies with the run
+    return {"result": result}
+
+
+async def tryit_record(state: TryItState):
+    """Store the output, trace and estimated cost."""
+    result = state["result"]
     trace = result.get("trace")
-    await log_sandbox_result(command=_command(revision, question), exit_code=result["exit_code"],
-                             stdout=result["stdout"], stderr=result["stderr"], duration_ms=result["duration_ms"],
-                             trace=trace, cost_usd=trace_cost(trace))
-    _running.pop(str(run_id), None)
-    _egress_tokens.pop(token, None)
+    cost = trace_cost(trace)
+    await log_sandbox_result(command=_command(state.get("revision", 0), state.get("question")),
+                             exit_code=result["exit_code"], stdout=result["stdout"], stderr=result["stderr"],
+                             duration_ms=result["duration_ms"], trace=trace, cost_usd=cost)
+    return {"cost_usd": cost}
+
+
+def build_tryit_graph():
+    graph = StateGraph(TryItState)
+    for name, fn in [("tryit_prepare", tryit_prepare), ("tryit_execute", tryit_execute),
+                     ("tryit_record", tryit_record)]:
+        graph.add_node(name, step(name, fn))
+    graph.add_edge(START, "tryit_prepare")
+    graph.add_edge("tryit_prepare", "tryit_execute")
+    graph.add_edge("tryit_execute", "tryit_record")
+    graph.add_edge("tryit_record", END)
+    return graph
+
+
+_tryit_app = None
+
+
+async def _execute(run_id, code: str, revision: int, question: str | None) -> None:
+    global _tryit_app
+    current_run_id.set(run_id)
+    if _tryit_app is None:   # compiled on first use, sharing the build workflow's Postgres checkpointer
+        _tryit_app = build_tryit_graph().compile(checkpointer=get_checkpointer())
+    thread = {"configurable": {"thread_id": f"tryit:{run_id}:{secrets.token_hex(4)}"}}
+    try:
+        await _tryit_app.ainvoke({"code": code, "revision": revision, "question": question}, thread)
+    except Exception as exc:
+        await log_error("tryit", exc)
+    finally:
+        _running.pop(str(run_id), None)
 
 
 def trace_cost(trace) -> float | None:

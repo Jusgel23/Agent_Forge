@@ -15,6 +15,8 @@
   DELETE /egress/sites/{h}   remove a site from the registry
   GET  /knowledge            the knowledge graph; /knowledge/search?q=... runs the lookup a new build does
   POST /knowledge/rebuild    teach the graph from all approved, validated builds
+  GET  /dashboard            everything the Overview page shows
+  POST /assistant            Forge Assistant chat (POST /assistant/stream: the same, streamed)
   GET  /health               liveness check
 
 Run statuses: running -> awaiting_feedback -> running -> ... -> approved (or failed).
@@ -39,6 +41,8 @@ from app.export import *
 from app.logs import *
 from app.registry import *
 from app.knowledge import *
+from app.dashboard import *
+from app.assistant import *
 from app.workflow import *
 
 
@@ -202,12 +206,12 @@ async def export_run(run_id: uuid.UUID):
 
 @app.post("/runs/{run_id}/retry")
 async def retry_run(run_id: uuid.UUID):
-    """Re-run a failed build from the step that failed."""
+    """Re-run a failed (or interrupted) build from the step where it stopped."""
     run = await get_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="run not found")
-    if run["status"] != "failed":
-        raise HTTPException(status_code=409, detail=f"run is '{run['status']}', not failed")
+    if run["status"] not in ("failed", "interrupted"):
+        raise HTTPException(status_code=409, detail=f"run is '{run['status']}', not failed or interrupted")
     if not await retry_build(run_id):
         raise HTTPException(status_code=409, detail="nothing to retry: the build has no unfinished step")
     return {"run_id": run_id, "status": "running"}
@@ -268,3 +272,42 @@ async def egress_remove_site(host: str):
     if not await remove_site(host):
         raise HTTPException(status_code=404, detail="no such active site in the registry")
     return {"removed": host}
+
+
+@app.get("/dashboard")
+async def dashboard():
+    """Everything the Overview page shows, in one call."""
+    return await overview()
+
+
+class ChatRequest(BaseModel):
+    messages: list[dict] = Field(description='[{"role": "user"|"assistant", "content": "..."}], last one from the user')
+
+
+@app.post("/assistant")
+async def assistant_chat(req: ChatRequest):
+    """Forge Assistant: chat about builds, spend and knowledge; can start a build when asked."""
+    if not req.messages or req.messages[-1].get("role") != "user":
+        raise HTTPException(status_code=422, detail="the last message must be from the user")
+    return await chat(req.messages)
+
+
+@app.post("/assistant/stream")
+async def assistant_chat_stream(req: ChatRequest):
+    """Forge Assistant, streamed as Server-Sent Events: `status` while it looks things up,
+    `delta` for each piece of the answer, then `done` (or `error`)."""
+    if not req.messages or req.messages[-1].get("role") != "user":
+        raise HTTPException(status_code=422, detail="the last message must be from the user")
+
+    async def events():
+        try:
+            async for kind, text in chat_stream(req.messages):
+                yield f"event: {kind}\ndata: {json.dumps({'text': text})}\n\n"
+            yield "event: done\ndata: {}\n\n"
+        except Exception as exc:
+            await log_error("assistant.stream", exc)
+            message = json.dumps({"message": "Sorry, something went wrong answering that."})
+            yield f"event: error\ndata: {message}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

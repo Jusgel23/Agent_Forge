@@ -2,7 +2,7 @@
 
     START -> lookup -> reasoner -> retrieve -> coder -> check --+-- check failed, retries left --> coder
                                                        +-- otherwise --> human_review
-    human_review (pauses for you) --+-- approved --> END
+    human_review (pauses for you) --+-- approved --> register_sites -> learn -> END
                                     +-- feedback --> route
     route --+-- "rewrite" --> coder
             +-- some of: prompt_specialist / tools_specialist / agent_specialist  (in parallel)
@@ -41,7 +41,7 @@ from app.merge import *
 from app.sandbox_client import *
 from app.specialists import *
 
-__all__ = ["open_workflow", "close_workflow", "start_build", "resume_build", "reopen_build", "retry_build", "build_state"]
+__all__ = ["step", "get_checkpointer", "open_workflow", "close_workflow", "start_build", "resume_build", "reopen_build", "retry_build", "build_state"]
 
 
 class BuildState(typing.TypedDict, total=False):
@@ -62,6 +62,8 @@ class BuildState(typing.TypedDict, total=False):
     merge_error: str | None
     known: str                # validated resources the knowledge graph matched (text for the agents)
     known_matches: list       # the same, structured, for the UI
+    registry_outcome: dict    # after approval: sites added to the egress registry (or why not)
+    learned: dict             # after approval: what the knowledge graph learned
 
 
 def _summary(data: dict) -> dict:
@@ -77,7 +79,7 @@ def _summary(data: dict) -> dict:
 
 def step(name: str, fn):
     """Wrap a node so every execution is recorded in logs.graph_steps."""
-    async def wrapper(state: BuildState):
+    async def wrapper(state):   # no type hint: LangGraph would use it to filter which state keys the node gets
         step_id = await start_step(name, _summary(state))
         try:
             update = await fn(state)
@@ -162,6 +164,40 @@ def specialist(name: str):
     return node
 
 
+async def register_sites(state: BuildState):
+    """After approval: add the sites this agent uses to the egress registry, if its current
+    revision ran successfully. Also logged as a tool call (the UI reads the outcome from it)."""
+    run_id = current_run_id.get()
+    run = await get_run(run_id)
+    try:
+        outcome = await promote_sites(run_id, state.get("code") or "", state.get("revision", 0),
+                                      run["description"] if run else "")
+    except Exception as exc:   # never let bookkeeping undo an approval
+        await log_error("workflow.register_sites", exc)
+        outcome = {"added": [], "reason": f"couldn't update the registry: {exc}"}
+    await log_tool_call(agent="workflow", tool="egress_registry",
+                        args={"revision": state.get("revision")}, result=outcome)
+    return {"registry_outcome": outcome}
+
+
+async def learn(state: BuildState):
+    """After approval: a validated agent teaches the knowledge graph what its sites,
+    endpoints and capabilities can do."""
+    run_id = current_run_id.get()
+    if not state.get("code") or not await revision_ran_ok(run_id, state.get("revision", 0)):
+        return {"learned": {"skipped": "this version never ran successfully"}}
+    run = await get_run(run_id)
+    started = time.perf_counter()
+    try:
+        learned = await record_agent(run_id, run["description"] if run else "", state["code"])
+    except Exception as exc:
+        await log_error("workflow.learn", exc)
+        return {"learned": {"error": str(exc)}}
+    await log_tool_call(agent="workflow", tool="knowledge_graph", args={"revision": state.get("revision")},
+                        result=learned, latency_ms=int((time.perf_counter() - started) * 1000))
+    return {"learned": learned}
+
+
 async def merge(state: BuildState):
     try:
         code = merge_edits(state["code"], prompt=state.get("prompt_edit"),
@@ -181,7 +217,7 @@ def after_check(state: BuildState) -> str:
 
 
 def after_review(state: BuildState) -> str:
-    return END if state.get("approved") else "route"
+    return "register_sites" if state.get("approved") else "route"
 
 
 def after_route(state: BuildState) -> list[str]:
@@ -200,7 +236,8 @@ SPECIALIST_NODES = ["prompt_specialist", "tools_specialist", "agent_specialist"]
 def build_graph() -> StateGraph:
     graph = StateGraph(BuildState)
     nodes = [("lookup", lookup), ("reasoner", reasoner), ("retrieve", retrieve), ("coder", coder), ("check", check),
-             ("human_review", human_review), ("route", route), ("merge", merge)]
+             ("human_review", human_review), ("route", route), ("merge", merge),
+             ("register_sites", register_sites), ("learn", learn)]
     nodes += [(f"{name}_specialist", specialist(name)) for name in SPECIALISTS]
     for name, fn in nodes:
         graph.add_node(name, step(name, fn))
@@ -210,7 +247,9 @@ def build_graph() -> StateGraph:
     graph.add_edge("retrieve", "coder")
     graph.add_edge("coder", "check")
     graph.add_conditional_edges("check", after_check, ["coder", "human_review"])
-    graph.add_conditional_edges("human_review", after_review, ["route", END])
+    graph.add_conditional_edges("human_review", after_review, ["route", "register_sites"])
+    graph.add_edge("register_sites", "learn")
+    graph.add_edge("learn", END)
     graph.add_conditional_edges("route", after_route, ["coder"] + SPECIALIST_NODES)
     for node in SPECIALIST_NODES:
         graph.add_edge(node, "merge")   # merge runs once, after all specialists picked this round finish
@@ -223,6 +262,11 @@ def build_graph() -> StateGraph:
 _checkpoint_pool: AsyncConnectionPool | None = None
 _app = None                 # the compiled graph
 _tasks: set = set()         # keeps background build tasks alive until they finish
+_checkpointer = None        # shared with the other graphs (Try it runs)
+
+
+def get_checkpointer():
+    return _checkpointer
 
 
 async def open_workflow() -> None:
@@ -235,7 +279,8 @@ async def open_workflow() -> None:
                 "options": "-c search_path=langgraph"},
     )
     await _checkpoint_pool.open(wait=True)
-    checkpointer = AsyncPostgresSaver(_checkpoint_pool)
+    global _checkpointer
+    checkpointer = _checkpointer = AsyncPostgresSaver(_checkpoint_pool)
     await checkpointer.setup()   # creates/migrates its tables; safe to run every startup
     _app = build_graph().compile(checkpointer=checkpointer)
     await refresh_registry()
@@ -287,33 +332,9 @@ async def _drive(run_id, graph_input) -> None:
             await update_run(run_id, "awaiting_feedback")
         else:
             await update_run(run_id, "approved", finished=True)
-            await _register_validated_sites(run_id, snapshot.values or {})
     except Exception as exc:
         await log_error("workflow", exc)
         await update_run(run_id, "failed", finished=True)
-
-
-async def _register_validated_sites(run_id, values: dict) -> None:
-    """On approval: add the sites this agent uses to the egress registry, if its current
-    revision ran successfully. Logged as a tool call so it shows in the build's timeline."""
-    run = await get_run(run_id)
-    try:
-        outcome = await promote_sites(run_id, values.get("code") or "", values.get("revision", 0),
-                                      run["description"] if run else "")
-    except Exception as exc:
-        await log_error("workflow.egress_registry", exc)
-        return
-    await log_tool_call(agent="workflow", tool="egress_registry",
-                        args={"revision": values.get("revision")}, result=outcome)
-    # A validated agent also teaches the knowledge graph what its sites and endpoints can do
-    if values.get("code") and await revision_ran_ok(run_id, values.get("revision", 0)):
-        started = time.perf_counter()
-        try:
-            learned = await record_agent(run_id, run["description"] if run else "", values["code"])
-            await log_tool_call(agent="workflow", tool="knowledge_graph", args={"revision": values.get("revision")},
-                                result=learned, latency_ms=int((time.perf_counter() - started) * 1000))
-        except Exception as exc:
-            await log_error("workflow.knowledge_graph", exc)
 
 
 def _launch(coro) -> None:
@@ -369,7 +390,7 @@ async def build_state(run_id) -> dict:
         "revision": values.get("revision", 0),
         "scope": values.get("scope"),
         "code": values.get("code"),
-        "sandbox": {k: values["sandbox"].get(k) for k in ("ok", "stage", "errors", "warnings")}
+        "sandbox": {k: values["sandbox"].get(k) for k in ("ok", "stage", "errors", "warnings", "kind", "graph")}
                    if values.get("sandbox") else None,
         "approved": values.get("approved", False),
         "known_matches": values.get("known_matches"),
