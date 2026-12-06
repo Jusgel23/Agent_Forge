@@ -3,6 +3,7 @@
 
 import { Bot, CheckCircle2, PartyPopper, Wallet } from "lucide-react";
 import { BuildBox } from "../NewBuild.jsx";
+import YourCards from "./Cards.jsx";
 import { Empty, SkeletonCard, money } from "../ui.jsx";
 import { AgentTile, AttentionRow, BuildingRow, attentionGroups, sitesFor, useAgentSites } from "./buildParts.jsx";
 
@@ -62,6 +63,7 @@ export default function Home({ dash, onStarted }) {
   return (
     <div className="page home">
       <StatusLine dash={dash} />
+      <YourCards />
 
       <section className="home-hero">
         <div className="hero-glow" aria-hidden="true" />

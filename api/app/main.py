@@ -22,6 +22,11 @@
   POST /runs/{id}/files/{file_id}/replace   upload a new version of a build's file (then runs its routine)
   GET|PUT /runs/{id}/routine  the steps to run after each update; POST /runs/{id}/routine/run runs them now;
                              GET /runs/{id}/routine/runs  past results
+  GET|POST /runs/{id}/chat    the conversation on an agent's app page / ask it something (follow-ups keep context);
+                             POST /runs/{id}/chat/new starts a fresh one; POST /runs/{id}/chat/{msg}/pin
+  GET|PUT /runs/{id}/agent_settings   report card or chat, schedule, show on Home
+  POST /runs/{id}/report     refresh the report (runs main()); GET /runs/{id}/reports  history
+  GET  /cards                report cards shown on Home
   POST /files                upload PDF / CSV / XLSX documents to build around (ids go in POST /runs file_ids)
   GET  /health               liveness check
 
@@ -48,6 +53,8 @@ from app.files import *
 from app.logs import *
 from app.registry import *
 from app.routines import *
+from app.chats import *
+from app.reports import *
 from app.knowledge import *
 from app.dashboard import *
 from app.assistant import *
@@ -58,7 +65,9 @@ from app.workflow import *
 async def lifespan(app):
     await open_db()
     await open_workflow()
+    start_scheduler()
     yield
+    await stop_scheduler()
     await close_workflow()
     await close_db()
 
@@ -112,6 +121,7 @@ async def run_payload(run_id) -> dict | None:
         "execution": await execution_state(run_id),
         "routine_steps": await get_routine(run_id),
         "routine_running": routine_running(run_id),
+        "agent": {**(await agent_settings(run_id, state)), "report_running": report_busy(run_id)},
         "cost_usd": run["cost_usd"],
         "build_cost_usd": run["build_cost_usd"],
         "run_cost_usd": run["run_cost_usd"],
@@ -445,3 +455,90 @@ async def run_routine(run_id: uuid.UUID):
 @app.get("/runs/{run_id}/routine/runs")
 async def read_routine_runs(run_id: uuid.UUID, limit: int = 10):
     return await routine_runs(run_id, min(limit, 50))
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1, examples=["How did my newest round go?"])
+    inputs: dict = Field(default_factory=dict, description="Values for the agent's run settings")
+    conversation: int | None = Field(None, description="Which conversation; default the current one")
+
+
+@app.get("/runs/{run_id}/chat")
+async def read_chat(run_id: uuid.UUID, conversation: int | None = None):
+    return await chat_messages(run_id, conversation)
+
+
+@app.post("/runs/{run_id}/chat")
+async def post_chat(run_id: uuid.UUID, req: ChatRequest):
+    """Ask the agent something. Returns at once; the reply fills in when the run finishes
+    (GET /runs/{id}/chat shows it as status 'running' until then)."""
+    state = await build_state(run_id)
+    if not state.get("code"):
+        raise HTTPException(status_code=409, detail="this agent has no code yet")
+    started = await send_chat(run_id, state["code"], state.get("revision", 0), req.question.strip(),
+                              req.inputs or None, req.conversation)
+    if started is None:
+        raise HTTPException(status_code=409, detail="it's still answering your last question")
+    return started
+
+
+@app.post("/runs/{run_id}/chat/new")
+async def post_new_conversation(run_id: uuid.UUID):
+    return {"conversation": await new_conversation(run_id)}
+
+
+class PinRequest(BaseModel):
+    pinned: bool = True
+
+
+@app.post("/runs/{run_id}/chat/{message_id}/pin")
+async def post_pin(run_id: uuid.UUID, message_id: int, req: PinRequest):
+    if not await pin_message(run_id, message_id, req.pinned):
+        raise HTTPException(status_code=404, detail="answer not found")
+    return {"id": message_id, "pinned": req.pinned}
+
+
+class AgentSettingsRequest(BaseModel):
+    mode: str | None = Field(None, description="report | ask | auto (use the plan's choice)")
+    schedule: dict | None = Field(None, examples=[{"kind": "daily", "time": "08:00", "tz": "America/Edmonton"},
+                                                  {"kind": "interval", "hours": 3}, {"kind": "off"}])
+    on_home: bool | None = None
+
+
+@app.get("/runs/{run_id}/agent_settings")
+async def read_agent_settings(run_id: uuid.UUID):
+    return await agent_settings(run_id, await build_state(run_id))
+
+
+@app.put("/runs/{run_id}/agent_settings")
+async def write_agent_settings(run_id: uuid.UUID, req: AgentSettingsRequest):
+    if await get_run(run_id) is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    try:
+        await save_agent_settings(run_id, req.mode, req.schedule, req.on_home)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return await agent_settings(run_id, await build_state(run_id))
+
+
+@app.post("/runs/{run_id}/report")
+async def refresh_report(run_id: uuid.UUID):
+    """Run the agent's main() for a fresh report card. Returns at once; GET /runs/{id}/reports
+    shows it as 'running' until it finishes."""
+    state = await build_state(run_id)
+    if not state.get("code"):
+        raise HTTPException(status_code=409, detail="this agent has no code yet")
+    report_id = await start_report(run_id, state["code"], state.get("revision", 0), "manual")
+    if report_id is None:
+        raise HTTPException(status_code=409, detail="it's already updating")
+    return {"report_id": report_id, "status": "running"}
+
+
+@app.get("/runs/{run_id}/reports")
+async def read_reports(run_id: uuid.UUID, limit: int = 10):
+    return await report_runs(run_id, min(limit, 50))
+
+
+@app.get("/cards")
+async def read_cards():
+    return await home_cards()

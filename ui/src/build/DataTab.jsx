@@ -52,7 +52,7 @@ export default function DataTab({ runId, run }) {
   );
 }
 
-function FilesSection({ runId, files, onRoutineStarted }) {
+export function FilesSection({ runId, files, onRoutineStarted }) {
   const input = useRef(null);
   const depth = useRef(0);
   const [dragging, setDragging] = useState(false);
@@ -275,7 +275,7 @@ function QuestionsSection({ runId, savedSteps, running, onStarted }) {
   );
 }
 
-function triggerText(report) {
+export function triggerText(report) {
   if (report.trigger !== "upload") return "Run manually";
   const names = (report.file_versions ?? []).map((v) => v.uploaded_as || v.filename);
   return names.length ? `After uploading ${names.join(", ")}` : "After an upload";

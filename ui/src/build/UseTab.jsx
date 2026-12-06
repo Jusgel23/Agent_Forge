@@ -10,6 +10,7 @@ import InputsForm, { cleanInputs, defaultInputs, describeInputs, inputFields } f
 import RunTrace from "../RunTrace.jsx";
 import { duration } from "../shared.jsx";
 import { needsFixing } from "../ui.jsx";
+import AddToRoutine from "./AddToRoutine.jsx";
 
 // Turns a crashed run into feedback for the next version: the final error line, and
 // where in the agent's own code it happened.
@@ -46,7 +47,7 @@ function Folded({ children }) {
   );
 }
 
-function SettingsButton({ schema, values, onChange, disabled }) {
+export function SettingsButton({ schema, values, onChange, disabled }) {
   const fields = inputFields(schema);
   if (!fields.length) return null;
   const summary = fields.slice(0, 2).map((f) => `${f.title}: ${values[f.name] === "" || values[f.name] == null ? "default" : String(values[f.name])}`).join(" · ");
@@ -141,6 +142,9 @@ export default function UseTab({ runId, run, onAskChanges }) {
             <p className="notice bad small">This version crashed, so running it again gives the same result. Ask for a fix first.</p>
           )}
           {execution.stdout && <Folded key={execution.created_at}><Answer text={execution.stdout} /></Folded>}
+          {!crashed && execution.question && (
+            <div className="quiet-actions"><AddToRoutine runId={runId} question={execution.question} steps={run.routine_steps ?? []} /></div>
+          )}
           {execution.stderr && (
             <details className="what-went-wrong" open={crashed}>
               <summary className="small">{crashed ? "What went wrong" : "Warnings"}</summary>

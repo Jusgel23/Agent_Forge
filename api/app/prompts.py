@@ -42,6 +42,10 @@ Inputs: "none", or the values a user would change between runs, each with name, 
   "last 5 rounds" | "all rounds" = "last 5 rounds"). Use inputs only for real parameters such
   as a number, a name, a date or a choice that the user would otherwise have to repeat in every
   question. Every input needs a sensible default. Most agents need none.
+Use: "report" if the agent does one fixed job and gives the same kind of update every time
+  (next game, today's weather, the latest score), so a user would just press Refresh or put
+  it on a schedule; "ask" if users will ask it varied questions (about their data, a
+  document, any city or topic).
 Output: "plain text", or the list of fields with types if the answer is structured.
 Notes: edge cases the code must handle (for example: place not found, API error).
 
@@ -98,6 +102,9 @@ Rules for the code you write:
   start with `inputs = inputs or Inputs()` and pass them on: `agent.run(question, deps=inputs)`
   with `deps_type=Inputs` on the Agent and `ctx: RunContext[Inputs]` in tools that use them,
   or put them in the workflow's state. If the plan's Inputs is "none", don't define Inputs.
+- Every agent stays on its job. Its instructions must say what it helps with and that, for
+  anything unrelated, it briefly says what it can help with instead of answering (no recipes
+  from a hockey agent). In a workflow, check this in the first step.
 - Answers shown to the user may use Markdown (short headings, bold, lists and tables); it is
   rendered for them.
 - An agent's answer is always in result.output (for structured output:
@@ -234,7 +241,8 @@ PROMPT_SPECIALIST_PROMPT = _SPECIALIST_COMMON + """
 
 Your part: the agent's instructions (the instructions="..." text in Agent(...)).
 Write clear instructions: what the agent does, when to call each of its tools, and how
-to answer. Refer to tools by their exact function names.
+to answer. Keep the agent on its job: for unrelated requests it briefly says what it can
+help with instead of answering. Refer to tools by their exact function names.
 
 Reply with ONLY the new instructions text. No code, no quotes, no explanation."""
 

@@ -2,9 +2,9 @@
 // tile, the build card for the full list, and the hook that finds the sites each agent uses.
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, Download, MessageCircleQuestion, Play, RotateCcw, Upload, XCircle } from "lucide-react";
+import { CheckCircle2, Download, MessageCircleQuestion, MessageSquare, RotateCcw, Upload, XCircle } from "lucide-react";
 import { api } from "../api.js";
-import { openBuild } from "../router.js";
+import { openAgent, openBuild } from "../router.js";
 import { duration, timeAgo, useTick } from "../shared.jsx";
 import { BuildChip, STATUS, STEP_LABELS, artStyle, iconFor, money, needsFixing } from "../ui.jsx";
 
@@ -116,32 +116,35 @@ export function sitesFor(build, siteMap, registry = []) {
   return [...new Set([...(siteMap[build.run_id] ?? []), ...fromRegistry])];
 }
 
-// run_id -> the build's attached files. Build lists don't include files, so each agent's
-// details are fetched once per page load.
-const filesCache = new Map();
-function useRunFiles(runId) {
-  const [files, setFiles] = useState(() => filesCache.get(runId) ?? null);
+// run_id -> { files, mode }. Build lists don't include these, so each agent's details are
+// fetched once per page load.
+const infoCache = new Map();
+function useRunInfo(runId) {
+  const [info, setInfo] = useState(() => infoCache.get(runId) ?? null);
   useEffect(() => {
-    if (filesCache.has(runId)) return;
+    if (infoCache.has(runId)) return;
     api.getRun(runId).then((run) => {
-      filesCache.set(runId, run.files ?? []);
-      setFiles(run.files ?? []);
+      const next = { files: run.files ?? [], mode: run.agent?.mode ?? null };
+      infoCache.set(runId, next);
+      setInfo(next);
     }).catch(() => {});
   }, [runId]);
-  return files;
+  return info;
 }
 
 export function AgentTile({ build, sites = [] }) {
   const Icon = iconFor(build.description);
-  const files = useRunFiles(build.run_id);
+  const info = useRunInfo(build.run_id);
+  const files = info?.files;
   return (
     <article className="agent-tile">
       <div className="agent-art" style={artStyle(build.description)}>
         <span className="agent-art-icon"><Icon aria-hidden="true" /></span>
+        {info?.mode && <span className="mode-tag">{info.mode === "report" ? "Report" : "Chat"}</span>}
         {build.runs > 0 && <span className="agent-art-runs">Used {build.runs}×</span>}
       </div>
       <div className="agent-body">
-        <button className="agent-title clamp-2" onClick={() => openBuild(build.run_id)} title={build.description}>
+        <button className="agent-title clamp-2" onClick={() => openAgent(build.run_id)} title={build.description}>
           {build.description}
         </button>
         {sites.length > 0 && (
@@ -153,11 +156,11 @@ export function AgentTile({ build, sites = [] }) {
         )}
         <div className="faint tiny">Finished {timeAgo(build.finished_at || build.started_at)}</div>
         <div className="agent-actions">
-          <button className="primary" onClick={() => openBuild(build.run_id, "try")}><Play />Try it</button>
+          <button className="primary" onClick={() => openAgent(build.run_id)}><MessageSquare />Open</button>
           <a className="btn" href={api.exportUrl(build.run_id)} title="Download the agent as a zip file"><Download />Download</a>
         </div>
         {files?.length > 0 && (
-          <button className="link update-link" onClick={() => openBuild(build.run_id, "routine")}
+          <button className="link update-link" onClick={() => openAgent(build.run_id)}
                   title={`Works with ${files.map((f) => f.filename).join(", ")}`}>
             <Upload />Upload new version of its data
           </button>

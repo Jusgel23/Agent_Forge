@@ -4,7 +4,7 @@
 import { useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Tooltip from "@radix-ui/react-tooltip";
-import { Check, Copy, Download, FileText, Loader2, MessageCircleQuestion, MessageSquare, MoreHorizontal, RotateCcw, ScrollText } from "lucide-react";
+import { AppWindow, Check, Copy, Download, FileText, Loader2, MessageCircleQuestion, MessageSquare, MoreHorizontal, RotateCcw, ScrollText } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../api.js";
 import { openBuild } from "../router.js";
@@ -79,7 +79,12 @@ function Primary({ run, onAnswer, onAskChanges, retry }) {
       : <button className="primary" disabled={retry.busy} onClick={retry.retry}><RotateCcw />{retry.busy ? "Retrying…" : "Try again"}</button>;
   }
   if (run.status === "approved") {
-    return <button className="primary" onClick={() => onAskChanges()}><MessageSquare />Ask for changes</button>;
+    return (
+      <>
+        <a className="btn" href={`#/agents/${run.run_id}`}><AppWindow />Open agent</a>
+        <button className="primary" onClick={() => onAskChanges()}><MessageSquare />Ask for changes</button>
+      </>
+    );
   }
   if (run.waiting_for_feedback) {
     const crashed = run.execution?.state === "done" && run.execution.exit_code !== 0 && run.execution.revision === run.revision;

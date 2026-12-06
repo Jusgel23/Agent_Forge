@@ -27,6 +27,8 @@ route --+-- "rewrite" --> coder
                           +-- couldn't merge --> coder
 
 Try it run (api/app/executor.py)   START -> tryit_prepare -> tryit_execute -> tryit_record -> END
+Chat (api/app/chats.py)            START -> chat_prepare -> chat_execute -> chat_record -> END
+Report (api/app/reports.py)        START -> report_prepare -> report_execute -> report_record -> END  (+ a scheduler loop)
 Routine (api/app/routines.py)      START -> routine_prepare -> routine_step (loops per step) -> routine_record -> END
 Docs ingest (api/app/ingest.py)    START -> load_index -> process_pages -> prune -> END (per source)
 ```
@@ -58,7 +60,7 @@ gateway/                  sandbox-gateway (tinyproxy): the api's one-way door in
 db/init/01_schema.sql     pgvector + the "logs" schema (runs once, on first start)
 db/init/02_docs.sql       docs.chunks: doc text + embeddings
 db/init/03_langgraph.sql  schema for LangGraph's saved workflow state
-db/init/04_embed_model.sql ... 10_routines.sql  later schema additions
+db/init/04_embed_model.sql ... 12_reports.sql  later schema additions
 sandbox/                  checker container: server.py (HTTP), check.py (syntax, names, import, structure),
                           trace_run.py (runs main() or asks a question, records the run trace)
 mcp/                      MCP server (server.py): Agent Forge as tools for Claude Code / Claude Desktop
@@ -86,6 +88,8 @@ api/
     registry.py egress registry: sites validated by approved agents
     files.py    uploaded documents: store, profile, new versions, hand to builds and runs
     clarifier.py asks follow-up questions when a request is vague
+    chats.py    chat with an agent on its app page (follow-ups keep context)
+    reports.py  report cards: refresh, schedules, Home cards, history
     routines.py saved steps that run after each file update (a LangGraph graph)
     knowledge.py knowledge graph: extract on approval, two-stage lookup for new builds
     ingest.py   the ingest job: download docs, chunk, embed, store (python -m app.ingest)
@@ -169,6 +173,20 @@ replaces one of the build's files (stored under the original name, so the agent 
 what changed ("added column R 10", or a warning if a column the agent may use disappeared), and
 runs the steps. Each step is told what the earlier steps answered. You can also **Run now**.
 Results, with each step's answer, trace and cost, are kept in `files.routine_runs`.
+
+**Chat with your agent.** Approved agents get their own app page (`#/agents/<id>`): a
+conversation with the agent (follow-ups work: each question is sent with the last few
+exchanges), its data and routine on the side, and pinned answers. **Ask this after every update**
+adds a question you asked to the routine. **Edit agent** goes back to the build workspace.
+Messages are stored in `files.chat_messages` (`GET|POST /runs/{id}/chat`).
+
+**Report agents.** Agents that do one fixed job (next game, today's weather) get a live card
+instead of a chat: **Refresh** runs the agent's `main()`, a **schedule** (every N hours, or daily
+at a time in your time zone) runs it automatically, **Show on Home** puts the card on Home, and
+past results are kept as history (`files.report_runs`). Which page an agent gets comes from your
+choice, the planner's `Use:` line, or a guess (no files and no run settings = report). Scheduled
+runs pause automatically once the month's spend reaches `MONTHLY_BUDGET_USD`. Every agent is
+also told to stay on its job and decline unrelated requests.
 
 ## Your documents (PDF, CSV, XLSX)
 

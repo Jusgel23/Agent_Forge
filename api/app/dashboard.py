@@ -20,6 +20,8 @@ __all__ = ["overview", "service_health"]
 STEP_LABELS = {
     "lookup": "Checking what we know", "clarify": "Checking the request", "ask_user": "Your answers",
     "routine_prepare": "Routine: starting", "routine_step": "Routine: running a step", "routine_record": "Routine: saving",
+    "chat_prepare": "Chat: starting", "chat_execute": "Chat: answering", "chat_record": "Chat: saving",
+    "report_prepare": "Report: starting", "report_execute": "Report: updating", "report_record": "Report: saving",
     "reasoner": "Planning", "retrieve": "Reading the docs",
     "coder": "Writing code", "check": "Sandbox check", "human_review": "Your review",
     "route": "Routing feedback", "prompt_specialist": "Prompt specialist",

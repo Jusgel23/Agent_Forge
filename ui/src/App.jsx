@@ -12,6 +12,7 @@ import Home from "./pages/Home.jsx";
 import { BuildDetail } from "./pages/Builds.jsx";
 import { AgentsPage, ReviewPage } from "./pages/Lists.jsx";
 import SystemPage from "./pages/System.jsx";
+import AgentApp from "./app/AgentApp.jsx";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { Toaster } from "sonner";
 
@@ -59,6 +60,9 @@ export default function App() {
   if (page === "builds" && parts[0]) {
     content = <BuildDetail runId={parts[0]} section={parts[1]} onChange={refresh} />;
     navPage = null;
+  } else if (page === "agents" && parts[0]) {
+    content = <AgentApp key={parts[0]} runId={parts[0]} />;
+    navPage = "agents";
   } else if (page === "new") content = <NewBuild onStarted={started} />;
   else if (page === "review") content = <ReviewPage dash={dash} />;
   else if (page === "agents") content = <AgentsPage dash={dash} />;

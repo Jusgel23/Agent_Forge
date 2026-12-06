@@ -90,6 +90,21 @@ export const api = {
     request(`/runs/${runId}/answers`, { method: "POST", body: JSON.stringify({ answers, skip }) }),
   executeRun: (runId, question = "", inputs = null) =>
     request(`/runs/${runId}/execute`, { method: "POST", body: JSON.stringify(inputs ? { question, inputs } : { question }) }),
+  // Report agents: settings (mode, schedule, Home card), on-demand reports, Home cards
+  agentSettings: (runId, settings) => request(`/runs/${runId}/agent_settings`, { method: "PUT", body: JSON.stringify(settings) }),
+  runReport: (runId) => request(`/runs/${runId}/report`, { method: "POST" }),
+  reports: (runId, limit = 10) => request(`/runs/${runId}/reports?limit=${limit}`),
+  cards: () => request("/cards"),
+  // Chat with a built agent (conversations keep context server-side)
+  chat: (runId, conversation) => request(`/runs/${runId}/chat${conversation ? `?conversation=${conversation}` : ""}`),
+  sendChat: (runId, question, { inputs = null, conversation = null } = {}) =>
+    request(`/runs/${runId}/chat`, {
+      method: "POST",
+      body: JSON.stringify({ question, ...(inputs ? { inputs } : {}), ...(conversation ? { conversation } : {}) }),
+    }),
+  newChat: (runId) => request(`/runs/${runId}/chat/new`, { method: "POST" }),
+  pinMessage: (runId, messageId, pinned) =>
+    request(`/runs/${runId}/chat/${messageId}/pin`, { method: "POST", body: JSON.stringify({ pinned }) }),
   // "After each update" routines
   saveRoutine: (runId, steps) => request(`/runs/${runId}/routine`, { method: "PUT", body: JSON.stringify({ steps }) }),
   runRoutine: (runId) => request(`/runs/${runId}/routine/run`, { method: "POST" }),

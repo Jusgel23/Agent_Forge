@@ -66,6 +66,9 @@ export default function RunView({ runId, section, onChange, onOpenBuild }) {
 
   return (
     <section className="workspace">
+      {run.status === "approved" && (
+        <p className="approved-banner">This agent is approved. <a href={`#/agents/${runId}`}>Open it</a> to chat with it and give it new data; this page is for editing.</p>
+      )}
       <Header run={run} retry={retry} onAnswer={() => go("how")} onAskChanges={askChanges} onLogs={openLogs} onData={() => go("data")} />
 
       <Tabs.Root value={tab} onValueChange={go} className="ws-tabs">

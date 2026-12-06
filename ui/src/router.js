@@ -36,6 +36,7 @@ export function navigate(path) {
 }
 
 export const openBuild = (runId, section) => navigate(`/builds/${runId}${section ? `/${section}` : ""}`);
+export const openAgent = (runId) => navigate(`/agents/${runId}`);
 
 export function useRoute() {
   const [route, setRoute] = useState(() => parse(window.location.hash));

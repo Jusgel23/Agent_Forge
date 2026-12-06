@@ -7,15 +7,7 @@ import Answer from "../Answer.jsx";
 import { Match } from "../Knowledge.jsx";
 import { Clarifications, QuestionsCard } from "../Questions.jsx";
 import WorkflowGraph, { workflowSteps } from "../WorkflowGraph.jsx";
-
-// "Purpose: …" becomes the lead sentence; the rest is the full plan.
-function splitPlan(scope = "") {
-  const lines = scope.trim().split("\n");
-  const i = lines.findIndex((l) => /^\W*purpose\W*:/i.test(l.replace(/\*\*/g, "")));
-  if (i < 0) return { lead: null, rest: scope.trim() };
-  const lead = lines[i].replace(/\*\*/g, "").replace(/^\W*purpose\W*:\s*/i, "").trim();
-  return { lead, rest: [...lines.slice(0, i), ...lines.slice(i + 1)].join("\n").trim() };
-}
+import { splitPlan } from "./plan.js";
 
 function Section({ title, children }) {
   return (
