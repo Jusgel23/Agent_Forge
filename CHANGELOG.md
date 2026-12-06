@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-05 — ea4db75
+**What changed:** New, simpler dashboard UI (Home, Review, My agents, Under the hood; guided build page; workflow diagrams; streaming Ask Forge assistant), a dashboard API and Forge Assistant backend, and LangGraph for every workflow: approval follow-ups, Try it runs and docs ingest are graphs, and Agent Forge can now generate LangGraph workflows whose steps are Pydantic AI agents.
+**Why:** The user wanted an Archon-style dashboard that's simple to use, assistant replies that stream as plain text, and all workflows built on LangGraph.
+**Files:** `ui/src/RunView.jsx`, `ui/src/pages/Home.jsx`, `api/app/assistant.py`, `api/app/dashboard.py`, `api/app/workflow.py` and 40 more
+
 ## 2026-12-05 — e3722b4
 **What changed:** Added a knowledge graph of the sites, endpoints and capabilities that approved, validated agents used; every new build first looks up matching knowledge and hands it to the planner and coder, and the UI shows what matched.
 **Why:** So new workflows reuse proven data sources (e.g. an Oilers agent reusing the NHL endpoints the Flames agent proved) instead of rediscovering them.
