@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-07 — 1df171d
+**What changed:** Added per-agent models and budgets, alerts, versions with restore, tests, ratings, live runs with Stop, charts and file outputs, a key vault, delivery to Slack/webhook/email, publishing (share link, API key, webhook, MCP), big-document search, accounts and roles, a workflow canvas, light/dark themes, general templates, and safe deletes; then fixed the issues from a hands-on UX review (one agent page, one name per agent, spend that survives deletion, consistent numbers, and a visual polish pass).
+**Why:** The user asked to go beyond industry standard and then to fix everything a reviewer agent found while clicking through the app.
+**Files:** `api/app/evals.py`, `api/app/integrations.py`, `api/app/deletion.py`, `ui/src/RunView.jsx`, `ui/src/canvas/Canvas.jsx` and 90 more
+
 ## 2026-12-06 — a266d76
 **What changed:** Approved agents got their own app page: a chat with follow-ups and pinned answers for ask-anything agents, or a live report card with Refresh, history, schedules and Home cards for single-purpose agents; questions can be added to the routine in one click, and every agent now declines off-topic requests.
 **Why:** The user wanted building and using an agent separated, with a chat for data agents and a simpler card for narrowly scoped ones (an Oilers agent had answered a pasta question).
