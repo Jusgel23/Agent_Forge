@@ -1,4 +1,4 @@
-// Tiny hash router: "#/builds/<id>/try" -> { page: "builds", parts: ["<id>", "try"] },
+// Tiny hash router: "#/agents/<id>/use" -> { page: "agents", parts: ["<id>", "use"] },
 // "#/system?tab=sites" -> query.get("tab") === "sites". The hash survives a refresh.
 // Old addresses from earlier versions of the UI are redirected to their new home.
 
@@ -13,6 +13,9 @@ const REDIRECTS = {
   activity: "/system?tab=activity",
 };
 
+// Old build-page sections -> the agent page's tabs.
+const BUILD_TAB_ALIASES = { try: "use", routine: "data", logs: "details" };
+
 function parse(hash) {
   const [path, search = ""] = hash.replace(/^#\/?/, "").split("?");
   // An empty path is Home (page ""). Only an explicit "#/home" redirects; redirecting the
@@ -24,6 +27,11 @@ function parse(hash) {
 // The new address for an old one, or null when the address is current.
 function redirectFor({ page, parts, query }) {
   if (REDIRECTS[page]) return REDIRECTS[page];
+  // Builds and agents share one page now: #/builds/<id>/<x> -> #/agents/<id>/<tab>.
+  if (page === "builds" && parts[0]) {
+    const tab = BUILD_TAB_ALIASES[parts[1]] ?? parts[1];
+    return `/agents/${parts[0]}${tab ? `/${tab}` : ""}`;
+  }
   if (page === "builds" && !parts[0]) {
     const status = query.get("status");
     return `/system?tab=builds${status ? `&status=${status}` : ""}`;
@@ -35,8 +43,10 @@ export function navigate(path) {
   window.location.hash = path.startsWith("/") ? path : `/${path}`;
 }
 
-export const openBuild = (runId, section) => navigate(`/builds/${runId}${section ? `/${section}` : ""}`);
-export const openAgent = (runId) => navigate(`/agents/${runId}`);
+// One page per agent (builds included): #/agents/<id>[/<tab>].
+export const agentHref = (runId, tab) => `#/agents/${runId}${tab ? `/${tab}` : ""}`;
+export const openAgent = (runId, tab) => navigate(agentHref(runId, tab).slice(1));
+export const openBuild = openAgent;
 
 export function useRoute() {
   const [route, setRoute] = useState(() => parse(window.location.hash));

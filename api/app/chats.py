@@ -46,7 +46,7 @@ async def chat_messages(run_id, conversation: int | None = None) -> dict:
     async with pool.connection() as conn:
         number = conversation or await _current_conversation(conn, run_id)
         cursor = conn.cursor(row_factory=dict_row)
-        fields = """id, conversation, role, content, inputs, status, error, trace, cost_usd::float8 AS cost_usd,
+        fields = """id, conversation, role, content, inputs, outputs, status, error, trace, cost_usd::float8 AS cost_usd,
                     duration_ms, revision, pinned, created_at"""
         await cursor.execute(f"SELECT {fields} FROM files.chat_messages WHERE run_id = %s AND conversation = %s ORDER BY id",
                              (run_id, number))
@@ -136,6 +136,9 @@ async def chat_record(state: ChatState):
             ((result.get("stdout") or "").strip(), "done" if ok else "failed",
              None if ok else ((result.get("stderr") or "").strip()[-3000:] or "The agent crashed."),
              Jsonb(trace) if trace is not None else None, cost, result.get("duration_ms"), state["reply_id"]))
+        if result.get("outputs"):
+            await conn.execute("UPDATE files.chat_messages SET outputs = %s WHERE id = %s",
+                               (Jsonb(result["outputs"]), state["reply_id"]))
     return {}
 
 

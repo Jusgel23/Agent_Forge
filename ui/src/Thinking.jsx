@@ -1,6 +1,7 @@
 // What Claude thought at each step: the summarized thinking the API returns for every
 // model call, plus the start of what it answered. The newest call is open.
 
+import { clockTime } from "./shared.jsx";
 import { Sparkles } from "lucide-react";
 
 const AGENT_LABELS = {
@@ -27,7 +28,7 @@ export default function ThinkingPanel({ calls, live }) {
           <summary>
             <span className="thought-agent">{AGENT_LABELS[call.agent] ?? call.agent}</span>
             <span className="muted small">
-              {" "}· {new Date(call.created_at).toLocaleTimeString()}
+              {" "}· {clockTime(call.created_at, { seconds: true })}
               {call.latency_ms != null && ` · ${(call.latency_ms / 1000).toFixed(1)}s`}
               {call.output_tokens != null && ` · ${call.output_tokens} tokens out`}
               {call.cost_usd != null && ` · ≈ $${call.cost_usd.toFixed(4)}`}

@@ -24,9 +24,11 @@ from langgraph.graph import *
 from psycopg.rows import *
 from psycopg.types.json import *
 
+from app.agentcfg import *
 from app.config import *
 from app.db import *
 from app.executor import *
+from app.integrations import deliver
 from app.logs import *
 from app.workflow import *
 
@@ -101,19 +103,36 @@ async def agent_settings(run_id, state: dict) -> dict:
         await cursor.execute("SELECT mode, schedule, on_home FROM files.agent_settings WHERE run_id = %s", (run_id,))
         row = await cursor.fetchone() or {"mode": None, "schedule": {"kind": "off"}, "on_home": False}
         last = await _last_scheduled(conn, run_id)
-    planned = plan_use(state.get("scope"))
-    guess = "ask" if (state.get("files") or (state.get("sandbox") or {}).get("inputs")) else "report"
-    mode, source = ((row["mode"], "you") if row["mode"] else (planned, "plan") if planned else (guess, "guess"))
+    mode, source = effective_mode(state, row["mode"])
     now = datetime.datetime.now(datetime.timezone.utc)
     next_run = _next_run(row["schedule"], last, now)
     return {"mode": mode, "mode_source": source, "schedule": row["schedule"], "on_home": row["on_home"],
-            "next_run_at": max(next_run, now) if next_run else None}
+            "next_run_at": max(next_run, now) if next_run else None,
+            "model": await resolve_model(run_id, state), "budget": await agent_budget(run_id),
+            "typical_run_cost_usd": await _typical_run_cost(run_id)}
+
+
+async def _typical_run_cost(run_id) -> float | None:
+    """What one run of this agent usually costs (median of its last 5 runs, so it follows model changes), for honest estimates
+    next to Refresh and schedules. None until it has run."""
+    async with pool.connection() as conn:
+        cursor = await conn.execute(
+            """SELECT cost_usd::float8 FROM logs.sandbox_results
+               WHERE run_id = %s AND cost_usd IS NOT NULL AND command NOT LIKE 'check%%' AND command NOT LIKE 'test (%%'
+               ORDER BY id DESC LIMIT 5""", (run_id,))
+        costs = sorted(r[0] for r in await cursor.fetchall())
+    return round(costs[len(costs) // 2], 5) if costs else None
 
 
 async def save_agent_settings(run_id, mode: str | None = None, schedule: dict | None = None,
-                              on_home: bool | None = None) -> None:
+                              on_home: bool | None = None, model: str | None = None,
+                              budget_usd: float | None = None, clear_budget: bool = False) -> None:
     if mode not in (None, "report", "ask", "auto"):
         raise ValueError("mode must be report, ask or auto")
+    if model not in (None, "auto", *MODELS):
+        raise ValueError("model must be auto, fast, balanced or best")
+    if budget_usd is not None and not (0 < budget_usd <= 1000):
+        raise ValueError("budget must be between $0.01 and $1000 a month")
     clean = _clean_schedule(schedule) if schedule is not None else None
     async with pool.connection() as conn:
         await conn.execute("INSERT INTO files.agent_settings (run_id) VALUES (%s) ON CONFLICT DO NOTHING", (run_id,))
@@ -126,13 +145,19 @@ async def save_agent_settings(run_id, mode: str | None = None, schedule: dict | 
         if on_home is not None:
             await conn.execute("UPDATE files.agent_settings SET on_home = %s, updated_at = now() WHERE run_id = %s",
                                (on_home, run_id))
+        if model is not None:
+            await conn.execute("UPDATE files.agent_settings SET model = %s, updated_at = now() WHERE run_id = %s",
+                               (None if model == "auto" else model, run_id))
+        if budget_usd is not None or clear_budget:
+            await conn.execute("UPDATE files.agent_settings SET budget_usd = %s, updated_at = now() WHERE run_id = %s",
+                               (None if clear_budget else budget_usd, run_id))
 
 
 async def report_runs(run_id, limit: int = 10) -> list[dict]:
     async with pool.connection() as conn:
         cursor = conn.cursor(row_factory=dict_row)
         await cursor.execute(
-            """SELECT id, trigger, revision, status, content, error, trace, cost_usd::float8 AS cost_usd,
+            """SELECT id, trigger, revision, status, content, error, trace, outputs, cost_usd::float8 AS cost_usd,
                       duration_ms, created_at, finished_at
                FROM files.report_runs WHERE run_id = %s ORDER BY id DESC LIMIT %s""", (run_id, limit))
         return await cursor.fetchall()
@@ -142,6 +167,7 @@ async def report_runs(run_id, limit: int = 10) -> list[dict]:
 
 class ReportState(typing.TypedDict, total=False):
     report_id: int
+    trigger: str
     code: str
     revision: int
     token: str
@@ -176,6 +202,17 @@ async def report_record(state: ReportState):
             ("done" if ok else "failed", (result.get("stdout") or "").strip(),
              None if ok else ((result.get("stderr") or "").strip()[-3000:] or "The agent crashed."),
              Jsonb(trace) if trace is not None else None, cost, result.get("duration_ms"), state["report_id"]))
+        if result.get("outputs"):
+            await conn.execute("UPDATE files.report_runs SET outputs = %s WHERE id = %s",
+                               (Jsonb(result["outputs"]), state["report_id"]))
+    if ok:
+        info = await build_state(current_run_id.get())
+        await deliver(current_run_id.get(), "report", info.get("name") or "Agent update",
+                      (result.get("stdout") or "").strip(), outputs=result.get("outputs"))
+    if not ok and state.get("trigger") == "schedule" and not result.get("budget_blocked"):
+        await add_alert(current_run_id.get(), "schedule_failed", "A scheduled update failed",
+                        ((result.get("stderr") or "").strip()[-400:] or "The agent crashed.")
+                        + " Open the agent to see what happened, or ask for changes.")
     return {}
 
 
@@ -224,7 +261,7 @@ async def start_report(run_id, code: str, revision: int, trigger: str) -> int | 
     except Exception:
         _busy.discard(str(run_id))
         raise
-    task = asyncio.create_task(_run(run_id, {"report_id": report_id, "code": code, "revision": revision}))
+    task = asyncio.create_task(_run(run_id, {"report_id": report_id, "trigger": trigger, "code": code, "revision": revision}))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return report_id
@@ -237,16 +274,18 @@ async def home_cards() -> list[dict]:
     async with pool.connection() as conn:
         cursor = conn.cursor(row_factory=dict_row)
         await cursor.execute(
-            """SELECT s.run_id, r.description, s.schedule,
+            """SELECT s.run_id, r.name AS stored_name, r.description, s.schedule,
                       (SELECT row_to_json(x) FROM (SELECT id, status, content, error, created_at, finished_at
                               FROM files.report_runs WHERE run_id = s.run_id ORDER BY id DESC LIMIT 1) x) AS latest
                FROM files.agent_settings s JOIN logs.runs r USING (run_id)
-               WHERE s.on_home ORDER BY s.updated_at""")
+               WHERE s.on_home AND r.deleted_at IS NULL ORDER BY s.updated_at""")
         rows = await cursor.fetchall()
     cards = []
     for row in rows:
         state = await build_state(row["run_id"])
-        cards.append({"run_id": row["run_id"], "name": state.get("name"), "description": row["description"],
+        from app.naming import display_name
+        cards.append({"run_id": row["run_id"], "name": display_name(row["stored_name"], row["description"]),
+                      "description": row["description"],
                       "schedule": row["schedule"], "latest": row["latest"], "busy": report_busy(row["run_id"])})
     return cards
 
@@ -266,7 +305,8 @@ async def _month_spend() -> float:
 async def _tick() -> None:
     async with pool.connection() as conn:
         cursor = conn.cursor(row_factory=dict_row)
-        await cursor.execute("SELECT run_id, schedule FROM files.agent_settings WHERE schedule->>'kind' <> 'off'")
+        await cursor.execute("""SELECT s.run_id, s.schedule FROM files.agent_settings s JOIN logs.runs r USING (run_id)
+                                WHERE s.schedule->>'kind' <> 'off' AND r.deleted_at IS NULL""")
         rows = await cursor.fetchall()
     if not rows:
         return
@@ -292,9 +332,16 @@ async def _tick() -> None:
 
 
 async def _loop() -> None:
+    from app.deletion import purge_expired
+    ticks = 0
     while True:
         try:
             await _tick()
+            if ticks % 60 == 0:   # about hourly: purge agents deleted more than 30 days ago
+                purged = await purge_expired()
+                if purged:
+                    print(f"[scheduler] purged {purged} deleted agents", flush=True)
+            ticks += 1
         except Exception as exc:
             await log_error("scheduler", exc)
         await asyncio.sleep(TICK_S)

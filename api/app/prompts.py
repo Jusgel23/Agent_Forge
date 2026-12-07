@@ -32,8 +32,9 @@ Shape: "single agent", or "workflow" followed by its steps in order, e.g.
   tools is better for lookups and simple answers; don't over-split.
 Example questions: two things a user would ask this agent.
 Tools: for each tool, its name, its arguments, what it returns, and the exact data source
-  (URL and the fields used, or the attached file and its columns/pages). Only real, free
-  data sources with no API key. If the agent needs no external data, say "none".
+  (URL and the fields used, or the attached file and its columns/pages). Only real data
+  sources: free and keyless, unless the user stored a key for that service (listed below
+  when there are any). If the agent needs no external data, say "none".
   When the user attached files, plan around them: which sheet and columns each tool uses, or
   how a PDF is searched. Tools read every file in the folder with that layout (more may be
   added later), not one fixed file name.
@@ -46,7 +47,10 @@ Use: "report" if the agent does one fixed job and gives the same kind of update 
   (next game, today's weather, the latest score), so a user would just press Refresh or put
   it on a schedule; "ask" if users will ask it varied questions (about their data, a
   document, any city or topic).
-Output: "plain text", or the list of fields with types if the answer is structured.
+Output: "plain text", or the list of fields with types if the answer is structured. Add
+  "Files:" with each file the agent should produce (name and type, e.g. "summary.xlsx with
+  one sheet per region", "report.pdf") when the user asks for a file, a spreadsheet, a
+  document or a report to download or send, or when a workflow's result is naturally a file.
 Notes: edge cases the code must handle (for example: place not found, API error).
 
 Keep it under 200 words. No code.
@@ -81,15 +85,36 @@ Rules for the code you write:
   "openpyxl"), using the real column names shown. Give the agent tools with typed arguments
   that filter, sort, group and aggregate (e.g. totals by a column, top N rows, rows matching
   a value) and return small results (a few dozen rows at most, as records). Never eval code.
-  PDF: extract text per page with pypdf (PdfReader), then give the agent tools such as
-  search_document(query) returning the best-matching passages with page numbers, and
-  read_pages(start, end) for a short page range. Don't hand a whole long document to the
-  model in one go.
+  PDF: use the built-in forge_docs library (semantic search, ready-made index):
+  `from forge_docs import search_documents, read_pages, list_documents`;
+  search_documents(query, k=5, file=None) -> [{"file", "page", "text", "score"}],
+  read_pages(file, start, end) -> text of up to 10 pages, list_documents() -> [{"file",
+  "pages", "chunks"}]. Give the agent tools that call these (search first, then read the
+  pages around the best hits) and cite page numbers. Never hand a whole long document to
+  the model in one go.
 - The agent's model is Claude, set up exactly as in the API outline below: the model
   name comes from the AGENT_MODEL environment variable, and the API key from
-  ANTHROPIC_API_KEY (read automatically; never put a key in the code). Tools must not
-  need any other API keys.
-- Use a Pydantic model as output_type when the answer has structure; otherwise plain text.
+  ANTHROPIC_API_KEY (read automatically; never put a key in the code). Tools need no other
+  API keys, except keys the user stored (listed when there are any), read with
+  os.environ["NAME"]; never print, log or return a key.
+- The final answer a person reads is plain text (Markdown is fine: headings, bold, lists,
+  tables). Use a Pydantic output_type only for intermediate steps that code consumes (for
+  example between workflow steps), never for the answer ask() returns. Don't write report
+  files to disk; put everything in the answer.
+- Files: when the plan lists Files, or the user asks for a spreadsheet, CSV, PDF, Word
+  document or a downloadable report, write them to Path(os.getenv("AGENT_OUTPUT_DIR",
+  "outputs")) (create it) with clear names: Excel with pandas DataFrame.to_excel (openpyxl;
+  one sheet per table, sensible column names), CSV with to_csv(index=False), PDF with
+  reportlab (platypus: SimpleDocTemplate, Paragraph, Table, Spacer; a title, short sections,
+  tables for numbers, charts as Image), Word with python-docx (headings, paragraphs, tables),
+  Markdown or JSON as text. In a workflow, the step that produces the file writes it and puts
+  its file name in the state. The answer says which files were made and what's in them
+  (by name, not path). Files are shown to the user as downloads and can be emailed.
+- Charts: when a chart genuinely helps (trends, comparisons), draw it with matplotlib
+  (import matplotlib; matplotlib.use("Agg")) and save PNGs to
+  Path(os.getenv("AGENT_OUTPUT_DIR", "outputs")) (create the folder; at most 4 charts, clear
+  titles and axis labels, plt.close() after saving). They are shown with the answer, so refer
+  to them in words ("the chart below shows..."); never print file paths.
 - Follow the plan's Shape. For a single agent use the agent outline below; for a workflow
   use the LangGraph workflow outline (a StateGraph whose nodes call Pydantic AI agents or
   plain functions), compiled at module level as `graph`.

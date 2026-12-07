@@ -2,11 +2,11 @@
 // told it, what it already knew, and the sites it can reach.
 
 import { useState } from "react";
-import { Bot, ChevronDown, GitBranch } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import Answer from "../Answer.jsx";
 import { Match } from "../Knowledge.jsx";
 import { Clarifications, QuestionsCard } from "../Questions.jsx";
-import WorkflowGraph, { workflowSteps } from "../WorkflowGraph.jsx";
+import Canvas from "../canvas/Canvas.jsx";
 import { splitPlan } from "./plan.js";
 
 function Section({ title, children }) {
@@ -15,18 +15,6 @@ function Section({ title, children }) {
       <h4>{title}</h4>
       {children}
     </section>
-  );
-}
-
-function Shape({ sandbox }) {
-  if (!sandbox?.kind) return null;
-  if (sandbox.kind !== "workflow") return <div className="shape-label"><Bot aria-hidden="true" />Single agent</div>;
-  const n = workflowSteps(sandbox.graph).length;
-  return (
-    <div className="shape">
-      <div className="shape-label"><GitBranch aria-hidden="true" />Workflow · {n} step{n === 1 ? "" : "s"}</div>
-      <WorkflowGraph graph={sandbox.graph} />
-    </div>
   );
 }
 
@@ -59,7 +47,7 @@ function Sites({ reachable, outcome }) {
       <p className="faint small">
         Everything else is blocked.
         {reachable?.defaults?.length > 0 && ` Always allowed: ${reachable.defaults.join(", ")}.`}
-        {reachable?.registered?.length > 0 && ` Plus ${reachable.registered.length} site${reachable.registered.length === 1 ? "" : "s"} your approved agents proved.`}
+        {reachable?.registered?.length > 0 && ` Plus ${reachable.registered.length} site${reachable.registered.length === 1 ? "" : "s"} your approved agents use.`}
       </p>
       {outcome?.added?.length > 0 && <p className="small">Your other agents can now use: {outcome.added.join(", ")}.</p>}
       {outcome && !outcome.added?.length && outcome.reason && <p className="faint small">Nothing new to share: {outcome.reason}</p>}
@@ -72,10 +60,10 @@ export default function HowTab({ runId, run, onOpenBuild }) {
   return (
     <div className="how-tab">
       {asking && <QuestionsCard key={runId} runId={runId} questions={run.questions} />}
+      {run.code && <Section title="How it's put together"><Canvas runId={runId} run={run} /></Section>}
       <Section title="What it does">
         <Plan scope={run.scope} building={run.status === "running"} />
       </Section>
-      {run.sandbox?.kind && <Section title="Shape"><Shape sandbox={run.sandbox} /></Section>}
       {run.clarifications?.length > 0 && <Section title="What you told it"><Clarifications items={run.clarifications} defaultOpen /></Section>}
       {run.known_matches != null && (
         <Section title="What it already knew">

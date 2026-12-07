@@ -17,8 +17,11 @@ The agent's code is not changed. At run time each agent is asked for summarized 
 
 import asyncio
 import importlib.util
+import builtins
 import json
+import os
 import sys
+import time
 
 from pydantic import *
 from pydantic_ai import *
@@ -52,16 +55,62 @@ def current_graph_node() -> str | None:
         return None
 
 
+# Live progress: one JSON line per event in AGENT_PROGRESS_FILE, which the sandbox serves while
+# the run is still going (agent started, tool called, tool returned, thinking, agent finished).
+PROGRESS_PATH = os.environ.get("AGENT_PROGRESS_FILE")
+_started = time.monotonic()
+
+
+def progress(kind: str, **data) -> None:
+    if not PROGRESS_PATH:
+        return
+    event = {"type": kind, "t_ms": int((time.monotonic() - _started) * 1000), **data}
+    try:
+        with open(PROGRESS_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(event, ensure_ascii=False, default=str)[:4000] + "\n")
+    except OSError:
+        pass
+
+
+def _snippet(value, limit=300) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
+def make_event_handler(agent_name: str, node: str | None):
+    async def handler(ctx, events):
+        thinking_said = False
+        async for event in events:
+            if isinstance(event, FunctionToolCallEvent):
+                progress("tool_start", agent=agent_name, node=node, tool=event.part.tool_name,
+                         args=_snippet(event.part.args or {}))
+            elif isinstance(event, FunctionToolResultEvent):
+                part = getattr(event, "part", None) or getattr(event, "result", None)
+                progress("tool_end", agent=agent_name, node=node, tool=getattr(part, "tool_name", None),
+                         result=_snippet(getattr(part, "content", "")))
+            elif isinstance(event, PartStartEvent) and isinstance(event.part, ThinkingPart) and not thinking_said:
+                thinking_said = True
+                progress("thinking", agent=agent_name, node=node)
+            elif isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
+                progress("writing", agent=agent_name, node=node)
+    return handler
+
+
 # Record every Agent.run: each run gets its own capture, and its messages are tagged.
 _original_run = Agent.run
 
 
 async def traced_run(self, *args, **kwargs):
     node = current_graph_node()
+    name = self.name or "agent"
+    progress("agent_start", agent=name, node=node)
+    if kwargs.get("event_stream_handler") is None:
+        kwargs["event_stream_handler"] = make_event_handler(name, node)
     with capture_run_messages() as messages:
         try:
             return await _original_run(self, *args, **kwargs)
         finally:
+            progress("agent_end", agent=name, node=node)
             for message in ModelMessagesTypeAdapter.dump_python(messages, mode="json"):
                 message["agent"] = self.name or "agent"
                 if node:
@@ -89,6 +138,12 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)   # top-level code only; main() does not run here
 
 agents = [value for value in vars(module).values() if isinstance(value, Agent)]
+for var, value in list(vars(module).items()):
+    if isinstance(value, Agent) and not value.name:
+        try:
+            value.name = var   # live progress and traces say "storyline_agent", not "agent"
+        except Exception:
+            pass
 for agent in agents:
     want_thinking_summaries(agent)
 
@@ -118,15 +173,77 @@ else:
         sys.exit("There is no async main() to run.")
     work = main(**extra)
 
+# Structured answers (a Pydantic model, a dict or a list) are shown to people as readable
+# Markdown, not JSON: the main text field first, then the other fields as lists and tables.
+PRIMARY_KEYS = ("markdown", "report", "answer", "summary", "text", "message", "response", "recap", "content")
+
+
+def _label(key) -> str:
+    return str(key).replace("_", " ").strip().capitalize()
+
+
+def _cell(value) -> str:
+    if isinstance(value, (dict, list)):
+        value = json.dumps(value, ensure_ascii=False, default=str)
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def to_markdown(value) -> str:
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json")
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        if value and all(isinstance(v, dict) for v in value):
+            cols = list(dict.fromkeys(k for v in value for k in v))
+            rows = ["| " + " | ".join(_label(c) for c in cols) + " |", "|" + "---|" * len(cols)]
+            rows += ["| " + " | ".join(_cell(v.get(c, "")) for c in cols) + " |" for v in value]
+            return "\n".join(rows)
+        return "\n".join(f"- {_cell(v)}" for v in value)
+    if not isinstance(value, dict):
+        return str(value)
+    texts = {k: v for k, v in value.items() if isinstance(v, str)}
+    primary = next((k for k in value if isinstance(value[k], str)
+                    and any(p in str(k).lower() for p in PRIMARY_KEYS)), None)
+    if primary is None and texts:
+        longest = max(texts, key=lambda k: len(texts[k]))
+        primary = longest if len(texts[longest]) > 200 else None
+    parts = [value[primary].strip()] if primary else []
+    facts = []
+    for key, item in value.items():
+        if key == primary or item in (None, "", [], {}):
+            continue
+        if isinstance(item, dict) and all(not isinstance(v, (dict, list)) for v in item.values()):
+            parts.append(f"**{_label(key)}**\n\n| | |\n|---|---|\n"
+                         + "\n".join(f"| {_cell(k)} | {_cell(v)} |" for k, v in item.items()))
+        elif isinstance(item, (dict, list)):
+            parts.append(f"**{_label(key)}**\n\n{to_markdown(item)}")
+        elif isinstance(item, str) and len(item) > 120:
+            parts.append(f"**{_label(key)}**\n\n{item.strip()}")
+        else:
+            facts.append(f"- **{_label(key)}:** {item}")
+    if facts:
+        parts.insert(1 if primary else 0, "\n".join(facts))
+    return "\n\n".join(parts)
+
+
+# An agent's own main() often prints its result object; show those readably too.
+_print = builtins.print
+
+
+def readable_print(*args, **kwargs):
+    if len(args) == 1 and isinstance(args[0], (BaseModel, dict, list)) and kwargs.get("file") is None:
+        return _print(to_markdown(args[0]), **kwargs)
+    return _print(*args, **kwargs)
+
+
+builtins.print = readable_print
+
 try:
     output = asyncio.run(work)
 finally:
     write_trace()
+    builtins.print = _print
 
 if question:
-    if isinstance(output, BaseModel):
-        print(json.dumps(output.model_dump(mode="json"), indent=2, ensure_ascii=False))
-    elif isinstance(output, (dict, list)):
-        print(json.dumps(output, indent=2, ensure_ascii=False, default=str))
-    else:
-        print(output)
+    print(to_markdown(output) if isinstance(output, (BaseModel, dict, list)) else output)

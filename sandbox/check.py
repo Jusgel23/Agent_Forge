@@ -13,6 +13,8 @@ Writes the report as JSON (stdout is left to whatever the generated code prints)
 import ast
 import importlib.util
 import inspect
+import os
+import re
 import io
 import json
 import sys
@@ -93,6 +95,87 @@ if main is None or not inspect.iscoroutinefunction(main):
 ask = getattr(module, "ask", None)
 if ask is None or not inspect.iscoroutinefunction(ask):
     report["warnings"].append("There is no `async def ask(question)`; Ask in the UI will call the first agent directly.")
+
+# Structure for the UI's canvas: each agent's instructions, tools (with the sites and files they
+# touch) and output, and which workflow step uses which agent. Best effort: never fails the check.
+def _source(fn, limit=4000):
+    try:
+        return inspect.getsource(fn)[:limit]
+    except Exception:
+        return ""
+
+
+def _hosts(text):
+    return sorted(set(re.findall(r"https?://([A-Za-z0-9.-]+)", text or "")))
+
+
+def _uses_files(text):
+    return bool(re.search(r"FILES_DIR|AGENT_FILES_DIR|read_csv|read_excel|PdfReader", text or ""))
+
+
+def _reach(src, depth=2, seen=None):
+    """The function's source plus what it uses a couple of levels down (module helper functions,
+    string constants and file paths it names), so a tool that calls fetch_json(URL) or a cached
+    loader still shows its site or file."""
+    seen = set() if seen is None else seen
+    text = src or ""
+    for name in set(re.findall(r"\b([A-Za-z_]\w*)\b", src or "")) - seen:
+        seen.add(name)
+        value = vars(module).get(name)
+        if isinstance(value, str):
+            text += "\n" + value
+        elif isinstance(value, os.PathLike):
+            text += "\nFILES_DIR " + os.fspath(value)
+        elif depth > 0:
+            fn = getattr(value, "__wrapped__", value)   # functools.lru_cache and friends
+            if inspect.isfunction(fn) and getattr(fn, "__module__", None) == module.__name__:
+                text += "\n" + _reach(_source(fn), depth - 1, seen)
+    return text
+
+
+def _instructions(agent):
+    parts = []
+    for item in getattr(agent, "_instructions", None) or []:
+        text = getattr(item, "instruction", item)
+        if isinstance(text, str):
+            parts.append(text)
+    return "\n".join(parts)
+
+
+def _output(agent):
+    out = getattr(agent, "output_type", str)
+    out = getattr(out, "outputs", out)   # NativeOutput(...) and friends
+    if isinstance(out, type) and hasattr(out, "model_fields"):
+        return {"name": out.__name__, "fields": list(out.model_fields)}
+    return {"name": getattr(out, "__name__", str(out)), "fields": []}
+
+
+try:
+    agent_names = {id(v): k for k, v in vars(module).items() if isinstance(v, Agent)}
+    structure = {"agents": [], "nodes": {}}
+    for var, agent in ((k, v) for k, v in vars(module).items() if isinstance(v, Agent)):
+        tools = []
+        toolset = getattr(agent, "_function_toolset", None)
+        for name, tool in (getattr(toolset, "tools", None) or {}).items():
+            src = _source(tool.function)
+            params = list((getattr(tool, "function_schema", None) and tool.function_schema.json_schema or {})
+                          .get("properties", {}))
+            tools.append({"name": name, "description": (tool.description or "").strip()[:500], "params": params,
+                          "hosts": _hosts(_reach(src)), "uses_files": _uses_files(_reach(src)), "source": src})
+        structure["agents"].append({"var": var, "instructions": _instructions(agent)[:4000], "tools": tools,
+                                    "output": _output(agent)})
+    if graphs:
+        for node in report.get("graph", {}).get("nodes", []):
+            fn = getattr(module, node, None)
+            if callable(fn) and not isinstance(fn, Agent):
+                src = _source(fn)
+                structure["nodes"][node] = {"function": node,
+                                            "agents": [v for v in agent_names.values() if re.search(r"\b" + re.escape(v) + r"\b", src)],
+                                            "hosts": _hosts(_reach(src)), "uses_files": _uses_files(_reach(src)),
+                                            "source": src}
+    report["structure"] = structure
+except Exception as exc:
+    report["warnings"].append(f"Couldn't read the agent's structure for the canvas: {exc!r}")
 
 # Run inputs: an optional `class Inputs(BaseModel)` whose fields the UI shows as a form.
 Inputs = getattr(module, "Inputs", None)

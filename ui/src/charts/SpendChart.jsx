@@ -4,14 +4,15 @@
 import { useState } from "react";
 import { DollarSign } from "lucide-react";
 import { money } from "../ui.jsx";
-import { ChartCard, Legend, SERIES, TipRow, Tooltip, dayLabel, niceTicks, useWidth } from "./common.jsx";
+import { ChartCard, Legend, SERIES, TipRow, Tooltip, dayLabel, niceTicks, trimDays, useWidth } from "./common.jsx";
 
 const HEIGHT = 190;
 const PAD = { top: 12, right: 12, bottom: 24, left: 46 };
 
 const linePath = (pts) => pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join("");
 
-export default function SpendChart({ daily }) {
+export default function SpendChart({ daily: allDays }) {
+  const { days: daily, range } = trimDays(allDays, (d) => d.build_cost + d.run_cost > 0);
   const [ref, width] = useWidth();
   const [hover, setHover] = useState(null);
   const totalBuild = daily.reduce((s, d) => s + d.build_cost, 0);
@@ -42,7 +43,7 @@ export default function SpendChart({ daily }) {
 
   return (
     <ChartCard title="Spend" icon={DollarSign} tone="teal"
-               summary={<><strong>{money(totalBuild + totalRun)}</strong> <span className="muted">estimated · 14 days</span></>}
+               summary={<><strong>{money(totalBuild + totalRun)}</strong> <span className="muted">estimated · {range}</span></>}
                columns={[
                  { label: "Day", value: (d) => dayLabel(d.day) },
                  { label: "Building", num: true, value: (d) => money(d.build_cost, 4) },

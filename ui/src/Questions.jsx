@@ -47,7 +47,7 @@ export function QuestionsCard({ runId, questions }) {
                  placeholder={q.options?.length ? "Or type your own answer" : "Your answer"} />
         </div>
       ))}
-      <div className="row">
+      <div className="row edit-only">
         <button className="primary" disabled={busy || !answered} onClick={() => submit(false)}><Send />Answer and continue</button>
         <button disabled={busy} onClick={() => submit(true)}><SkipForward />Skip, just build it</button>
         {error && <span className="error">{error}</span>}

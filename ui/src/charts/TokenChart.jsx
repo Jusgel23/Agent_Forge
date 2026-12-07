@@ -3,12 +3,13 @@
 import { useState } from "react";
 import { Coins } from "lucide-react";
 import { compact } from "../ui.jsx";
-import { ChartCard, Legend, SERIES, TipRow, Tooltip, columnPath, dayLabel, niceTicks, useWidth } from "./common.jsx";
+import { ChartCard, Legend, SERIES, TipRow, Tooltip, columnPath, dayLabel, niceTicks, trimDays, useWidth } from "./common.jsx";
 
 const HEIGHT = 190;
 const PAD = { top: 10, right: 6, bottom: 24, left: 40 };
 
-export default function TokenChart({ daily }) {
+export default function TokenChart({ daily: allDays }) {
+  const { days: daily, range } = trimDays(allDays, (d) => d.input_tokens + d.output_tokens > 0);
   const [ref, width] = useWidth();
   const [hover, setHover] = useState(null);
   const totalIn = daily.reduce((s, d) => s + d.input_tokens, 0);
@@ -24,7 +25,7 @@ export default function TokenChart({ daily }) {
 
   return (
     <ChartCard title="Token usage" icon={Coins} tone="violet"
-               summary={<><strong>{compact(totalIn + totalOut)}</strong> <span className="muted">tokens · 14 days</span></>}
+               summary={<><strong>{compact(totalIn + totalOut)}</strong> <span className="muted">tokens · {range}</span></>}
                columns={[
                  { label: "Day", value: (d) => dayLabel(d.day) },
                  { label: "Input", num: true, value: (d) => d.input_tokens.toLocaleString() },

@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { Brain, Link2, RefreshCw, Search, Workflow } from "lucide-react";
 import { api } from "./api.js";
 import { IconChip } from "./ui.jsx";
+import { displayName } from "./build/Header.jsx";
 
 // On a build: what the knowledge graph matched before the planner started
 export function KnowledgeMatches({ matches, onOpenBuild }) {
@@ -28,6 +29,27 @@ export function KnowledgeMatches({ matches, onOpenBuild }) {
   );
 }
 
+// What each web address is for, in words; the raw API addresses sit behind a disclosure.
+function Endpoints({ list }) {
+  if (!list?.length) return null;
+  const purposes = [...new Set(list.map((e) => e.purpose).filter(Boolean))];
+  return (
+    <>
+      {purposes.length > 0 && <ul className="kg-purposes small muted">{purposes.map((p) => <li key={p}>{p}</li>)}</ul>}
+      <details className="tech-details">
+        <summary>{list.length === 1 ? "1 web address" : `${list.length} web addresses`}</summary>
+        <div className="tech-details-body">
+          {list.map((e) => (
+            <div key={e.endpoint} className="small kg-endpoint">
+              <Link2 aria-hidden="true" /><span><code>{e.endpoint}</code></span>
+            </div>
+          ))}
+        </div>
+      </details>
+    </>
+  );
+}
+
 export function Match({ m, onOpenBuild }) {
   return (
     <div className="kg-match">
@@ -36,18 +58,14 @@ export function Match({ m, onOpenBuild }) {
         <span className="muted"> · match {Math.round(m.score * 100)}%</span>
       </div>
       {m.description && <div className="small muted">{m.description}</div>}
-      {m.endpoints?.map((e) => (
-        <div key={e.endpoint} className="small kg-endpoint">
-          <code>{e.endpoint}</code> {e.purpose}
-        </div>
-      ))}
+      <Endpoints list={m.endpoints} />
       {m.agents?.length > 0 && (
         <div className="small muted">
           Proven by:{" "}
           {m.agents.map((a, i) => (
             <span key={a.run_id}>
               {i > 0 && ", "}
-              {onOpenBuild ? <button className="link inline" onClick={() => onOpenBuild(a.run_id)}>{a.description}</button> : a.description}
+              {onOpenBuild ? <button className="link inline" onClick={() => onOpenBuild(a.run_id)} title={a.description}>{displayName(a)}</button> : displayName(a)}
             </span>
           ))}
         </div>
@@ -91,7 +109,7 @@ export function KnowledgeSection({ onOpenBuild }) {
     <div className="panel knowledge">
       <div className="panel-head">
         <div className="card-title"><IconChip icon={Brain} tone="teal" size="sm" /><h3>Knowledge graph</h3></div>
-        <button className="small-btn" disabled={busy} onClick={rebuild}
+        <button className="small-btn edit-only" disabled={busy} onClick={rebuild}
                 title="Re-learn from every approved build whose current revision ran successfully">
           <RefreshCw className={busy ? "spin" : ""} />{busy ? "Learning…" : "Rebuild from approved builds"}
         </button>
@@ -124,18 +142,14 @@ export function KnowledgeSection({ onOpenBuild }) {
               <strong className="clamp-2">{c.name}</strong>
             </div>
             <div className="small muted clamp-3">{c.description}</div>
-            {c.endpoints.map((e) => (
-              <div key={e.endpoint} className="small kg-endpoint">
-                <Link2 aria-hidden="true" /><span><code>{e.endpoint}</code> {e.purpose}</span>
-              </div>
-            ))}
+            <Endpoints list={c.endpoints} />
             {c.agents.length > 0 && (
               <div className="small muted kg-proven">
                 Proven by:{" "}
                 {c.agents.map((a, i) => (
                   <span key={a.run_id}>
                     {i > 0 && ", "}
-                    <button className="link inline" onClick={() => onOpenBuild(a.run_id)}>{a.description}</button>
+                    <button className="link inline" onClick={() => onOpenBuild(a.run_id)} title={a.description}>{displayName(a)}</button>
                   </span>
                 ))}
               </div>

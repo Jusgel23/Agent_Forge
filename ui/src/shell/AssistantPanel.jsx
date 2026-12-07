@@ -2,10 +2,12 @@
 // in as plain text; "[<build id>]" in a reply becomes a small chip that opens that build.
 // The conversation is kept in sessionStorage; open/closed is remembered in localStorage.
 
+import { clockTime } from "../shared.jsx";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Bot, ExternalLink, RotateCcw, Send, X } from "lucide-react";
 import { api } from "../api.js";
-import { openBuild } from "../router.js";
+import { openAgent as openBuild } from "../router.js";
+import { displayName } from "../build/Header.jsx";
 
 const STORAGE_KEY = "forge.assistant.messages";
 const SUGGESTIONS = [
@@ -23,7 +25,6 @@ function loadMessages() {
   }
 }
 
-const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 // Plain text with line breaks kept (CSS pre-wrap); build references become chips.
 function ReplyText({ text, builds }) {
@@ -33,7 +34,7 @@ function ReplyText({ text, builds }) {
     const id = part.toLowerCase();
     const build = builds?.find((b) => b.run_id === id);
     return (
-      <button key={i} className="build-ref" onClick={() => openBuild(id)} title={build?.description ?? "Open build"}>
+      <button key={i} className="build-ref" onClick={() => openBuild(id)} title={build ? displayName(build) : "Open"}>
         <ExternalLink aria-hidden="true" />open
       </button>
     );
@@ -152,7 +153,7 @@ export default function AssistantPanel({ open, onToggle, builds }) {
             )}
             {m.streaming
               ? status && <span className="tiny muted chat-status">{status}</span>
-              : <span className="tiny faint">{clock(m.at)}</span>}
+              : <span className="tiny faint">{clockTime(m.at)}</span>}
           </div>
         ))}
       </div>

@@ -8,9 +8,25 @@ import { AlertTriangle, CalendarClock, ChevronDown, Loader2, RefreshCw, Sparkles
 import { toast } from "sonner";
 import { api } from "../api.js";
 import Answer from "../Answer.jsx";
+import { useCanEdit } from "../auth.jsx";
+import LiveProgress, { stoppedByYou } from "../live.jsx";
+import Outputs from "../Outputs.jsx";
 import RunTrace from "../RunTrace.jsx";
-import { duration, timeAgo, useTick } from "../shared.jsx";
+import { fullTime, timeAgo } from "../shared.jsx";
 import { HOURS, localTimeZone, scheduleLabel, whenLabel } from "./schedule.js";
+import { RateButtons } from "../build/Rating.jsx";
+import { AddTestButton } from "../build/tests.jsx";
+
+// 👍 / 👎 and "Add as test" under a report.
+function ReportActions({ runId, report }) {
+  if (!report?.content) return null;
+  return (
+    <div className="quiet-actions">
+      <RateButtons runId={runId} source="report" sourceId={report.id} answer={report.content} revision={report.revision} />
+      <span className="edit-only"><AddTestButton runId={runId} report /></span>
+    </div>
+  );
+}
 
 // Reports for one agent, polled every 2 s while one is being written.
 export function useReports(runId, serverBusy) {
@@ -45,15 +61,14 @@ export function Updated({ report, prefix = "Updated" }) {
         </span>
       </Tooltip.Trigger>
       <Tooltip.Portal>
-        <Tooltip.Content className="tooltip" sideOffset={6}>{new Date(when).toLocaleString()}<Tooltip.Arrow className="tooltip-arrow" /></Tooltip.Content>
+        <Tooltip.Content className="tooltip" sideOffset={6}>{fullTime(when)}<Tooltip.Arrow className="tooltip-arrow" /></Tooltip.Content>
       </Tooltip.Portal>
     </Tooltip.Root>
   );
 }
 
-function Getting({ since }) {
-  useTick(true);
-  return <span className="getting"><Loader2 className="spin" />Getting the latest… <span className="faint">{since ? duration(since) : ""}</span></span>;
+function Getting({ runId, since }) {
+  return <LiveProgress runId={runId} label="Getting the latest…" since={since} className="getting" />;
 }
 
 // When the next update would happen for a schedule that isn't saved yet.
@@ -67,7 +82,15 @@ function previewNext(kind, hours, time) {
   return next.toISOString();
 }
 
+// "Each update costs about $0.0006 (based on recent runs)." from the median of its last runs.
+export function updateCostNote(typical) {
+  if (typical == null) return "Each update costs a few cents, depending on the model.";
+  const digits = typical >= 0.1 ? 2 : typical >= 0.01 ? 3 : 4;
+  return `Each update costs about $${typical.toFixed(digits)} (based on recent runs).`;
+}
+
 export function ScheduleChip({ runId, agent, onSaved }) {
+  const canEdit = useCanEdit();
   const current = agent?.schedule ?? { kind: "off" };
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState(current.kind);
@@ -108,7 +131,7 @@ export function ScheduleChip({ runId, agent, onSaved }) {
   return (
     <Popover.Root open={open} onOpenChange={reset}>
       <Popover.Trigger asChild>
-        <button className="schedule-chip"><CalendarClock />{scheduleLabel(current)}</button>
+        <button className="schedule-chip" disabled={!canEdit} title={canEdit ? undefined : "Your role can't change the schedule"}><CalendarClock />{scheduleLabel(current)}</button>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content className="popover schedule-pop" align="end" sideOffset={8} collisionPadding={12}>
@@ -131,7 +154,7 @@ export function ScheduleChip({ runId, agent, onSaved }) {
               Next update: {whenLabel(unchanged && agent?.next_run_at ? agent.next_run_at : previewNext(kind, hours, time))}
             </p>
           )}
-          <p className="tiny faint">Each automatic update costs about $0.03. Updates pause automatically if the monthly budget is reached.</p>
+          <p className="tiny faint">{updateCostNote(agent?.typical_run_cost_usd)} Updates pause automatically if the monthly budget is reached.</p>
           {error && <p className="error small">{error}</p>}
           <div className="dialog-actions">
             <Popover.Close asChild><button className="small-btn">Cancel</button></Popover.Close>
@@ -144,6 +167,7 @@ export function ScheduleChip({ runId, agent, onSaved }) {
 }
 
 export function HomeToggle({ runId, agent, onSaved }) {
+  const canEdit = useCanEdit();
   const [busy, setBusy] = useState(false);
   const on = !!agent?.on_home;
   const toggle = async () => {
@@ -159,13 +183,13 @@ export function HomeToggle({ runId, agent, onSaved }) {
   };
   return (
     <label className="switch">
-      <input type="checkbox" checked={on} disabled={busy} onChange={toggle} />
+      <input type="checkbox" checked={on} disabled={busy || !canEdit} onChange={toggle} />
       <span className="switch-track" /><span className="small muted">Show on Home</span>
     </label>
   );
 }
 
-function HistoryItem({ report }) {
+function HistoryItem({ runId, report }) {
   const [open, setOpen] = useState(false);
   const first = (report.content || report.error || "").split("\n").map((l) => l.replace(/[#*_`>|-]/g, "").trim()).find(Boolean) ?? "";
   return (
@@ -178,6 +202,8 @@ function HistoryItem({ report }) {
       {open && (
         <div className="history-body">
           {report.content ? <Answer text={report.content} className="plain" /> : <pre className="log-pre error-text">{report.error}</pre>}
+          <Outputs outputs={report.outputs} />
+          <ReportActions runId={runId} report={report} />
           {report.trace?.length > 0 && <RunTrace trace={report.trace} costUsd={report.cost_usd} label="How it got this answer" defaultOpen={false} />}
         </div>
       )}
@@ -234,7 +260,7 @@ export default function ReportView({ runId, run, name, purpose, reportsState, on
     <div className="report-view">
       <div className="report-bar">
         <div className="report-status-line">
-          {live ? <Getting since={live.created_at} /> : shown ? <Updated report={shown} /> : null}
+          {live ? <Getting runId={runId} since={live.created_at} /> : shown ? <Updated report={shown} /> : null}
         </div>
         {controls}
       </div>
@@ -242,7 +268,7 @@ export default function ReportView({ runId, run, name, purpose, reportsState, on
       {latestFailed && !live && (
         <div className="report-failed">
           <AlertTriangle aria-hidden="true" />
-          <span>The last update didn't work{latestFailed.error ? `: ${latestFailed.error.split("\n").pop()}` : "."}</span>
+          <span>{stoppedByYou(latestFailed.error) ? "You stopped the last update." : <>The last update didn't work{latestFailed.error ? `: ${latestFailed.error.split("\n").pop()}` : "."}</>}</span>
           <button className="small-btn" disabled={busy} onClick={start}><RefreshCw />Try again</button>
         </div>
       )}
@@ -250,6 +276,8 @@ export default function ReportView({ runId, run, name, purpose, reportsState, on
       {shown ? (
         <article className={`report-card ${live ? "refreshing" : ""}`} aria-busy={!!live}>
           <Answer text={shown.content} className="plain" />
+          <Outputs outputs={shown.outputs} />
+          <ReportActions runId={runId} report={shown} />
           {shown.trace?.length > 0 && <RunTrace trace={shown.trace} costUsd={shown.cost_usd} label="How it got this answer" defaultOpen={false} />}
         </article>
       ) : live && <article className="report-card refreshing"><span className="skeleton" style={{ height: 140 }} /></article>}
@@ -257,7 +285,7 @@ export default function ReportView({ runId, run, name, purpose, reportsState, on
       {earlier.length > 0 && (
         <section className="history">
           <h4>Earlier</h4>
-          <ul className="history-list">{earlier.map((r) => <HistoryItem key={r.id} report={r} />)}</ul>
+          <ul className="history-list">{earlier.map((r) => <HistoryItem key={r.id} runId={runId} report={r} />)}</ul>
         </section>
       )}
     </div>

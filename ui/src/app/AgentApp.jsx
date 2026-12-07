@@ -1,43 +1,47 @@
-// A finished agent, ready to use. Report agents lead with their latest report as a live
-// card; ask-anything agents lead with a chat. A collapsible side panel holds its data, the
-// "Every update" questions, and pinned answers. Editing lives in the workspace (#/builds/<id>).
+// The Use tab of an approved agent (#/agents/<id>/use). Report agents lead with their latest
+// report as a live card; ask-anything agents lead with a chat. A collapsible side panel holds
+// its data, the "Every update" questions, and pinned answers. The page (RunView.jsx) owns the
+// header, the tabs, and the side panel's open state.
 
 import { useCallback, useEffect, useState } from "react";
-import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import {
-  Check, Copy, Download, FileText, LayoutPanelTop, Loader2, MessageSquare, MessageSquarePlus, MoreHorizontal, PanelRight, Pencil, Pin, PinOff,
-  Play, Wand2, X,
-} from "lucide-react";
+import { Check, Loader2, MessageSquare, Pin, PinOff, Play, X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../api.js";
+import { agentHref } from "../router.js";
 import { timeAgo } from "../shared.jsx";
 import Answer from "../Answer.jsx";
-import { BuildChip } from "../ui.jsx";
+import { useCanEdit } from "../auth.jsx";
 import { FilesSection, triggerText } from "../build/DataTab.jsx";
 import { displayName } from "../build/Header.jsx";
+import { ImprovePrompt } from "../build/Rating.jsx";
 import { exampleQuestions, purposeLine } from "../build/plan.js";
-import { Composer, MessageList, suggestionsFor, useChat } from "./Chat.jsx";
+import { Composer, MessageList, suggestionsFor } from "./Chat.jsx";
 import ReportView, { useReports } from "./ReportView.jsx";
+import LiveProgress from "../live.jsx";
 
 const RAIL_KEY = "forge.app.rail";
 
-export default function AgentApp({ runId }) {
-  const [run, setRun] = useState(null);
-  const [draft, setDraft] = useState("");
+// The side panel's open state (remembered), and whether this agent needs one at all.
+export function useRail(run, chat) {
   const [rail, setRail] = useState(() => {
     const saved = localStorage.getItem(RAIL_KEY);
     return saved == null ? window.innerWidth >= 1400 : saved === "1";
   });
-  const [askOpen, setAskOpen] = useState(false);
-  const chat = useChat(runId);
-  const reportsState = useReports(runId, run?.agent?.report_running);
-
-  useEffect(() => api.watchRun(runId, (update) => setRun({ ...update, run_id: runId })), [runId]);
-  // Settings saved here show at once; the event stream catches up after.
-  const applySettings = (agent) => setRun((r) => ({ ...r, agent: { ...r.agent, ...agent } }));
   useEffect(() => localStorage.setItem(RAIL_KEY, rail ? "1" : "0"), [rail]);
+  const reportMode = run?.agent?.mode === "report";
+  const files = run?.files ?? [];
+  const steps = run?.routine_steps ?? [];
+  const pinned = chat.data?.pinned ?? [];
+  // Report agents without data, routine or pins don't need the side panel at all.
+  const hasPanel = !reportMode || files.length > 0 || steps.length > 0 || pinned.length > 0;
+  return { rail, setRail, hasPanel, show: rail && hasPanel };
+}
 
-  if (!run) return <div className="agent-app"><span className="skeleton" style={{ height: 60 }} /><span className="skeleton mt" style={{ height: 300 }} /></div>;
+export default function AgentUse({ runId, run, chat, rail, onSettings, onOpenSettings }) {
+  const [draft, setDraft] = useState("");
+  const [askOpen, setAskOpen] = useState(false);
+  const canEdit = useCanEdit();
+  const reportsState = useReports(runId, run?.agent?.report_running);
 
   const name = displayName(run);
   const purpose = purposeLine(run.scope);
@@ -46,55 +50,30 @@ export default function AgentApp({ runId }) {
   const reportMode = run.agent?.mode === "report";
   const pinned = chat.data?.pinned ?? [];
   const steps = run.routine_steps ?? [];
-  // Report agents without data, routine or pins don't need the side panel at all.
-  const hasPanel = !reportMode || files.length > 0 || steps.length > 0 || pinned.length > 0;
-  const showRail = rail && hasPanel;
-  const setMode = async (mode) => {
-    try {
-      applySettings(await api.agentSettings(runId, { mode }));
-      toast.success(mode === "report" ? "Showing as a report card" : mode === "ask" ? "Showing as a chat" : "The plan decides how it's shown");
-    } catch (e) {
-      toast.error(e.message);
-    }
-  };
+  const showRail = rail.show;
+  // A suggested question is sent right away, like typing it and pressing Enter.
+  const askSuggestion = (q) => { if (!chat.running) chat.send(q, null); };
 
   return (
-    <div className={`agent-app ${showRail ? "with-rail" : ""} ${reportMode ? "report-mode" : ""}`}>
-      <header className="app-header">
-        <BuildChip description={run.description} />
-        <div className="app-title">
-          <h1 className="clamp-1" title={run.description}>{name}</h1>
-          <div className="app-sub">
-            {purpose && <span className="clamp-1">{purpose}</span>}
-            {files.length > 0 && (
-              <button className="meta-file" onClick={() => setRail(true)} title={files.map((f) => f.filename).join(", ")}>
-                <FileText />{files.length === 1 ? files[0].filename : `${files.length} files`}
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="app-actions">
-          {run.status !== "approved" && <span className="pill tone-amber"><span className="dot" />Not approved yet</span>}
-          <a className="btn" href={`#/builds/${runId}`}><Pencil />Edit agent</a>
-          {hasPanel && (
-            <button className={`icon-btn rail-toggle ${showRail ? "on" : ""}`} onClick={() => setRail(!rail)}
-                    aria-pressed={showRail} aria-label={showRail ? "Hide side panel" : "Show side panel"} title="Data, every update, pinned"><PanelRight /></button>
-          )}
-          <AppMenu run={run} onNew={chat.startNew} onMode={setMode} />
-        </div>
-      </header>
+    <div className={`agent-app agent-use ${showRail ? "with-rail" : ""} ${reportMode ? "report-mode" : ""}`}>
+      {run.agent?.budget?.reached && (
+        <p className="calm-banner warn">
+          This agent reached its monthly budget. {canEdit ? <>Raise it in <button className="link inline" onClick={onOpenSettings}>Settings</button>.</> : "Ask an admin to raise it."}
+        </p>
+      )}
+      <ImprovePrompt runId={runId} run={run} />
 
       <div className="app-body">
         {reportMode ? (
           <main className="report-col">
-            <ReportView runId={runId} run={run} name={name} purpose={purpose} reportsState={reportsState} onSettings={applySettings} />
+            <ReportView runId={runId} run={run} name={name} purpose={purpose} reportsState={reportsState} onSettings={onSettings} />
             {askOpen ? (
               <section className="ask-section">
                 <div className="ask-head">
                   <h4>Ask something else</h4>
                   <button className="link inline small" onClick={() => setAskOpen(false)}>Hide</button>
                 </div>
-                <MessageList chat={chat} run={run} runId={runId} name={name} suggestions={suggestions} onSuggest={setDraft} />
+                <MessageList chat={chat} run={run} runId={runId} name={name} suggestions={suggestions} onSuggest={askSuggestion} />
                 <Composer chat={chat} run={run} draft={draft} setDraft={setDraft} />
               </section>
             ) : (
@@ -103,15 +82,15 @@ export default function AgentApp({ runId }) {
           </main>
         ) : (
           <main className="chat-col">
-            <MessageList chat={chat} run={run} runId={runId} name={name} suggestions={suggestions} onSuggest={setDraft} />
+            <MessageList chat={chat} run={run} runId={runId} name={name} suggestions={suggestions} onSuggest={askSuggestion} />
             <Composer chat={chat} run={run} draft={draft} setDraft={setDraft} />
           </main>
         )}
         {showRail && (
           <>
-            <div className="rail-backdrop" onClick={() => setRail(false)} aria-hidden="true" />
+            <div className="rail-backdrop" onClick={() => rail.setRail(false)} aria-hidden="true" />
             <aside className="app-rail" aria-label="Agent panel">
-              <button className="icon-btn rail-close" onClick={() => setRail(false)} aria-label="Close panel"><X /></button>
+              <button className="icon-btn rail-close" onClick={() => rail.setRail(false)} aria-label="Close panel"><X /></button>
               {(!reportMode || files.length > 0) && (
                 <RailSection title="Data"><FilesSection runId={runId} files={files} onRoutineStarted={() => {}} /></RailSection>
               )}
@@ -129,39 +108,6 @@ export default function AgentApp({ runId }) {
 
 function RailSection({ title, children }) {
   return <section className="rail-section"><h4>{title}</h4>{children}</section>;
-}
-
-function AppMenu({ run, onNew, onMode }) {
-  const mode = run.agent?.mode;
-  const copy = () => {
-    navigator.clipboard.writeText(run.code ?? "");
-    toast.success("Code copied");
-  };
-  return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
-        <button className="icon-btn more-btn" aria-label="More actions"><MoreHorizontal /></button>
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content className="menu" align="end" sideOffset={6}>
-          {mode === "report"
-            ? <DropdownMenu.Item className="menu-item" onSelect={() => onMode("ask")}><MessageSquare />Show as chat</DropdownMenu.Item>
-            : <DropdownMenu.Item className="menu-item" onSelect={() => onMode("report")}><LayoutPanelTop />Show as report card</DropdownMenu.Item>}
-          {run.agent?.mode_source === "you" && (
-            <DropdownMenu.Item className="menu-item" onSelect={() => onMode("auto")}><Wand2 />Let the plan decide</DropdownMenu.Item>
-          )}
-          {mode !== "report" && <DropdownMenu.Item className="menu-item" onSelect={onNew}><MessageSquarePlus />New conversation</DropdownMenu.Item>}
-          <DropdownMenu.Separator className="menu-sep" />
-          {run.code && (
-            <>
-              <DropdownMenu.Item className="menu-item" asChild><a href={api.exportUrl(run.run_id)}><Download />Download .zip</a></DropdownMenu.Item>
-              <DropdownMenu.Item className="menu-item" onSelect={copy}><Copy />Copy code</DropdownMenu.Item>
-            </>
-          )}
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
-  );
 }
 
 function EveryUpdate({ runId, run }) {
@@ -202,9 +148,10 @@ function EveryUpdate({ runId, run }) {
           <span>{triggerText(latest)} · {timeAgo(latest.created_at)}</span>
         </p>
       )}
+      {running && <LiveProgress runId={runId} label="Answering your questions" since={latest?.created_at} steps={false} className="rail-live" />}
       <div className="rail-actions">
-        <button className="small-btn" disabled={busy || running} onClick={runNow}>{running ? <Loader2 className="spin" /> : <Play />}{running ? "Running…" : "Run now"}</button>
-        <a className="link-quiet small" href={`#/builds/${runId}/data`}>Reports and editing</a>
+        <button className="small-btn edit-only" disabled={busy || running} onClick={runNow}>{running ? <Loader2 className="spin" /> : <Play />}{running ? "Running…" : "Run now"}</button>
+        <a className="link-quiet small" href={agentHref(runId, "data")}>Reports and editing</a>
       </div>
     </div>
   );

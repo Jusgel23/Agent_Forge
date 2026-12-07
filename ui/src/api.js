@@ -1,4 +1,15 @@
 // All calls go to /api/..., which nginx forwards to the api service.
+// Once accounts exist, a 401 anywhere means "sign in": the app listens for AUTH_REQUIRED and
+// re-checks /auth/status (showing the sign-in screen). A 403 (role) is shown as a toast.
+
+import { toast } from "sonner";
+
+export const AUTH_REQUIRED = "forge-auth-required";
+
+function checkAuth(path, status, detail) {
+  if (status === 401 && !path.startsWith("/auth/")) window.dispatchEvent(new Event(AUTH_REQUIRED));
+  if (status === 403) toast.error(detail || "Your role can't do that. Ask an admin.", { id: "forbidden" });
+}
 
 async function request(path, options = {}) {
   const response = await fetch(`/api${path}`, {
@@ -10,7 +21,9 @@ async function request(path, options = {}) {
     try {
       detail = (await response.json()).detail ?? detail;
     } catch {}
-    const error = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    const message = typeof detail === "string" ? detail : JSON.stringify(detail);
+    checkAuth(path, response.status, message);
+    const error = new Error(message);
     error.status = response.status;
     throw error;
   }
@@ -26,6 +39,7 @@ async function multipart(path, form) {
   } catch {}
   if (!response.ok) {
     const detail = body?.detail ?? response.statusText;
+    checkAuth(path, response.status, typeof detail === "string" ? detail : "");
     const error = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
     error.status = response.status;
     throw error;
@@ -121,6 +135,14 @@ export const api = {
   },
   exportUrl: (runId) => `/api/runs/${runId}/export`,
   getRun: (runId) => request(`/runs/${runId}`),
+  // Delete moves it to Recently deleted (restorable for 30 days); forever purges it now.
+  deleteRun: (runId) => request(`/runs/${runId}`, { method: "DELETE" }),
+  restoreDeleted: (runId) => request(`/runs/${runId}/restore_deleted`, { method: "POST" }),
+  purgeRun: (runId) => request(`/runs/${runId}?forever=true`, { method: "DELETE" }),
+  deleted: () => request("/deleted"),
+  renameRun: (runId, name) => request(`/runs/${runId}/name`, { method: "PUT", body: JSON.stringify({ name }) }),
+  removeFile: (runId, fileId) => request(`/runs/${runId}/files/${fileId}`, { method: "DELETE" }),
+  structure: (runId) => request(`/runs/${runId}/structure`),
   retryRun: (runId) => request(`/runs/${runId}/retry`, { method: "POST" }),
   runLogs: (runId) => request(`/runs/${runId}/logs`),
   egressSites: () => request("/egress/sites"),
@@ -129,6 +151,65 @@ export const api = {
   knowledgeRebuild: () => request("/knowledge/rebuild", { method: "POST" }),
   removeSite: (host) => request(`/egress/sites/${encodeURIComponent(host)}`, { method: "DELETE" }),
   modelCall: (id) => request(`/model_calls/${id}`),
+  // Model, monthly budget
+  getAgentSettings: (runId) => request(`/runs/${runId}/agent_settings`),
+  // Alerts inbox
+  alerts: () => request("/alerts"),
+  readAlerts: (ids = []) => request("/alerts/read", { method: "POST", body: JSON.stringify({ ids }) }),
+  // Version history
+  versions: (runId) => request(`/runs/${runId}/versions`),
+  restoreVersion: (runId, revision) => request(`/runs/${runId}/versions/${revision}/restore`, { method: "POST" }),
+  compareVersions: (runId, question, revisions, inputs = null) =>
+    request(`/runs/${runId}/compare`, { method: "POST", body: JSON.stringify(inputs ? { question, revisions, inputs } : { question, revisions }) }),
+  // Tests (evals)
+  evals: (runId) => request(`/runs/${runId}/evals`),
+  addEval: (runId, question, expect, inputs = null) =>
+    request(`/runs/${runId}/evals`, { method: "POST", body: JSON.stringify(inputs ? { question, expect, inputs } : { question, expect }) }),
+  deleteEval: (runId, evalId) => request(`/runs/${runId}/evals/${evalId}`, { method: "DELETE" }),
+  suggestEvals: (runId) => request(`/runs/${runId}/evals/suggest`, { method: "POST" }),
+  runEvals: (runId, revision) =>
+    request(`/runs/${runId}/evals/run`, { method: "POST", body: JSON.stringify(revision != null ? { revision } : {}) }),
+  evalRuns: (runId, limit = 10) => request(`/runs/${runId}/eval_runs?limit=${limit}`),
+  // 👍 / 👎 and Improve from feedback
+  rate: (runId, body) => request(`/runs/${runId}/ratings`, { method: "POST", body: JSON.stringify(body) }),
+  ratings: (runId) => request(`/runs/${runId}/ratings`),
+  improve: (runId) => request(`/runs/${runId}/improve`, { method: "POST" }),
+  // Live progress of runs in progress, and Stop
+  live: (runId, since = "") => request(`/runs/${runId}/live${since ? `?since=${encodeURIComponent(since)}` : ""}`),
+  stopRuns: (runId) => request(`/runs/${runId}/stop`, { method: "POST" }),
+  outputUrl: (output) => output.url ?? `/api/outputs/${output.id}`,
+  // Starter templates
+  templates: () => request("/templates"),
+  // Accounts
+  authStatus: () => request("/auth/status"),
+  setup: (body) => request("/auth/setup", { method: "POST", body: JSON.stringify(body) }),
+  login: (email, password) => request("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+  logout: () => request("/auth/logout", { method: "POST" }),
+  changePassword: (current, next) => request("/auth/password", { method: "POST", body: JSON.stringify({ current, new: next }) }),
+  users: () => request("/users"),
+  addUser: (body) => request("/users", { method: "POST", body: JSON.stringify(body) }),
+  updateUser: (id, body) => request(`/users/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteUser: (id) => request(`/users/${id}`, { method: "DELETE" }),
+  // Keys (vault): values go in, never come back out
+  secrets: () => request("/secrets"),
+  saveSecret: (name, value) => request("/secrets", { method: "PUT", body: JSON.stringify({ name, value }) }),
+  deleteSecret: (name) => request(`/secrets/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  // Destinations (Slack, webhook, email) and per-agent delivery
+  destinations: () => request("/destinations"),
+  addDestination: (kind, name, config) => request("/destinations", { method: "POST", body: JSON.stringify({ kind, name, config }) }),
+  deleteDestination: (id) => request(`/destinations/${id}`, { method: "DELETE" }),
+  testDestination: (id) => request(`/destinations/${id}/test`, { method: "POST" }),
+  deliver: (runId) => request(`/runs/${runId}/deliver`),
+  saveDeliver: (runId, destinations, on) =>
+    request(`/runs/${runId}/deliver`, { method: "PUT", body: JSON.stringify({ destinations, on }) }),
+  // Publish: share link, API key, webhook trigger
+  publish: (runId) => request(`/runs/${runId}/publish`),
+  setPublish: (runId, body) => request(`/runs/${runId}/publish`, { method: "PUT", body: JSON.stringify(body) }),
+  createApiKey: (runId) => request(`/runs/${runId}/api_key`, { method: "POST" }),
+  revokeApiKey: (runId) => request(`/runs/${runId}/api_key`, { method: "DELETE" }),
+  // Public share page (works signed out)
+  share: (token) => request(`/public/share/${encodeURIComponent(token)}`),
+  askShare: (token, body) => request(`/public/share/${encodeURIComponent(token)}/ask`, { method: "POST", body: JSON.stringify(body) }),
   // Live updates: calls onUpdate(run) every time the run changes. Returns a function to stop.
   watchRun: (runId, onUpdate) => {
     const source = new EventSource(`/api/runs/${runId}/events`);

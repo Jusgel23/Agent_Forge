@@ -10,6 +10,14 @@ ENV PYTHONUNBUFFERED=1 \
 COPY requirements.txt /app/requirements.txt
 RUN pip install -r /app/requirements.txt
 
+# The embedding model for forge_docs (big-document search), baked in: runs never download anything.
+RUN python -c "from fastembed import TextEmbedding; TextEmbedding('nomic-ai/nomic-embed-text-v1.5-Q', cache_dir='/models')" \
+    && chmod -R a+rX /models
+ENV HF_HUB_OFFLINE=1 \
+    FASTEMBED_CACHE=/models
+
+# forge_docs is importable by generated agents (isolated mode still sees site-packages).
+COPY forge_docs.py /usr/local/lib/python3.12/site-packages/forge_docs.py
 COPY server.py check.py trace_run.py /app/
 
 USER 65534:65534

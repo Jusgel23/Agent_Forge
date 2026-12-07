@@ -1,10 +1,13 @@
-import { BadgeCheck, Bot, Home, Settings2, Sparkles } from "lucide-react";
+import { BadgeCheck, Bot, Home, Monitor, Moon, Settings2, Sparkles, Sun } from "lucide-react";
+import { setThemePref, useTheme } from "../theme.js";
 import Brand from "../Brand.jsx";
+import AlertsButton from "./Alerts.jsx";
+import { AccountButton, useAuth } from "../auth.jsx";
 
 export const NAV = [
   { page: "home", href: "#/", label: "Home", icon: Home },
   { page: "new", href: "#/new", label: "Build", icon: Sparkles },
-  { page: "review", href: "#/review", label: "Review", icon: BadgeCheck, count: (c) => (c?.awaiting_feedback ?? 0) + (c?.awaiting_answers ?? 0) },
+  { page: "review", href: "#/review", label: "Review", icon: BadgeCheck, count: (c) => c?.needs_you ?? 0 },
   { page: "agents", href: "#/agents", label: "My agents", icon: Bot, count: (c) => c?.approved, quiet: true },
 ];
 
@@ -35,12 +38,26 @@ function NavItem({ item, active, counts, onSamePage }) {
   );
 }
 
-export default function Sidebar({ page, counts, degraded, onSamePage }) {
+function ThemeToggle() {
+  const { pref } = useTheme();
+  const options = [["light", Sun, "Light"], ["dark", Moon, "Dark"], ["system", Monitor, "Match system"]];
+  return (
+    <div className="theme-toggle" role="group" aria-label="Theme">
+      {options.map(([key, Icon, label]) => (
+        <button key={key} aria-pressed={pref === key} onClick={() => setThemePref(key)} title={label} aria-label={label}><Icon /></button>
+      ))}
+    </div>
+  );
+}
+
+export default function Sidebar({ page, counts, builds, degraded, onSamePage }) {
+  const { canEdit } = useAuth();
+  const nav = canEdit ? NAV : NAV.filter((item) => item.page !== "new");
   return (
     <aside className="sidebar">
       <a className="brand-link" href="#/" aria-label="Agent Forge home" onClick={sameAware("#/", onSamePage)}><Brand /></a>
       <nav className="nav" aria-label="Main">
-        {NAV.map((item) => (
+        {nav.map((item) => (
           <NavItem key={item.page} item={item} active={page === item.page} counts={counts} onSamePage={onSamePage} />
         ))}
       </nav>
@@ -52,6 +69,11 @@ export default function Sidebar({ page, counts, degraded, onSamePage }) {
           {degraded && <span className="status-dot bad" title="A service is down" />}
         </a>
       </nav>
+      <div className="sidebar-account"><AccountButton /></div>
+      <div className="sidebar-foot">
+        <AlertsButton builds={builds} />
+        <ThemeToggle />
+      </div>
     </aside>
   );
 }

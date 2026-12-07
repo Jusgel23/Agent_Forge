@@ -2,10 +2,15 @@
 and a README with how to run it."""
 
 import io
+import os
 import re
 import zipfile
 
 __all__ = ["export_zip", "export_filename"]
+
+
+def uses_forge_docs(code: str) -> bool:
+    return bool(re.search(r"^\s*(from|import) forge_docs\b", code, re.M))
 
 
 def _requirements(code: str, model_output: str | None) -> str:
@@ -23,6 +28,8 @@ def _requirements(code: str, model_output: str | None) -> str:
         packages.append("httpx")
     if re.search(r"^\s*(from|import) langgraph\b", code, re.M) and "langgraph" not in names:
         packages.append("langgraph")
+    if uses_forge_docs(code):   # big-document search helper (shipped in the zip)
+        packages += [p for p in ("fastembed", "pypdf") if p not in names]
     # pydantic-ai-slim alone has no Claude client; make sure the anthropic extra is there
     packages = [("pydantic-ai-slim[anthropic]" if p.lower().replace("_", "-") in ("pydantic-ai-slim", "pydantic-ai")
                  else p) for p in packages]
@@ -63,6 +70,9 @@ print(answer)
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("agent.py", code.rstrip() + "\n")
         zf.writestr("requirements.txt", _requirements(code, model_output))
+        if uses_forge_docs(code):
+            with open(os.path.join(os.path.dirname(__file__), "assets", "forge_docs.py"), encoding="utf-8") as fh:
+                zf.writestr("forge_docs.py", fh.read())
         if files:   # the documents the agent works with, where AGENT_FILES_DIR defaults to
             for name, data in files:
                 zf.writestr(f"data/{name}", data)

@@ -2,11 +2,15 @@
 // tile, the build card for the full list, and the hook that finds the sites each agent uses.
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, Download, MessageCircleQuestion, MessageSquare, RotateCcw, Upload, XCircle } from "lucide-react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { CheckCircle2, ExternalLink, MessageCircleQuestion, MoreHorizontal, RotateCcw, Trash2, XCircle } from "lucide-react";
+import { useCanEdit } from "../auth.jsx";
+import { DeleteAgentDialog } from "../build/Danger.jsx";
 import { api } from "../api.js";
-import { openAgent, openBuild } from "../router.js";
+import { openAgent } from "../router.js";
+import { displayName } from "../build/Header.jsx";
 import { duration, timeAgo, useTick } from "../shared.jsx";
-import { BuildChip, STATUS, STEP_LABELS, artStyle, iconFor, money, needsFixing } from "../ui.jsx";
+import { BuildChip, STATUS, STEP_LABELS, money, needsFixing } from "../ui.jsx";
 
 export const friendlyStep = (build) => STEP_LABELS[build.step] ?? build.step_label ?? "Getting started";
 
@@ -20,27 +24,73 @@ export function attentionGroups(builds = []) {
 
 function testRuns(build) {
   if (!build.runs) return "Not tried yet";
-  return `Tried ${build.runs} time${build.runs === 1 ? "" : "s"}${build.last_exit === 0 ? "" : " · last try failed"}`;
+  return `Tried ${build.runs} time${build.runs === 1 ? "" : "s"} in Try it${build.last_exit === 0 ? "" : " · last try failed"}`;
 }
 
-export function AttentionRow({ build }) {
+// A small ⋯ menu for a card or row: Open, and Delete (moves it to Recently deleted).
+export function ItemMenu({ runId, name, isBuild = false, className = "icon-btn row-more", onDeleted }) {
+  const canEdit = useCanEdit();
+  const [deleting, setDeleting] = useState(false);
+  const stop = (e) => e.stopPropagation();
+  // Events from the menu and the dialog (portals) still bubble through React to the card, so
+  // stop them here: a click inside must not also open the card.
+  return (
+    <span className="item-menu" onClick={stop} onKeyDown={stop}>
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger asChild>
+          <button className={className} aria-label={`More actions for ${name}`} title="More actions">
+            <MoreHorizontal />
+          </button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content className="menu" align="end" sideOffset={6}>
+            <DropdownMenu.Item className="menu-item" onSelect={() => openAgent(runId)}><ExternalLink />Open</DropdownMenu.Item>
+            {canEdit && (
+              <>
+                <DropdownMenu.Separator className="menu-sep" />
+                <DropdownMenu.Item className="menu-item menu-danger" onSelect={() => setDeleting(true)}>
+                  <Trash2 />{isBuild ? "Delete build…" : "Delete agent…"}
+                </DropdownMenu.Item>
+              </>
+            )}
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
+      <DeleteAgentDialog open={deleting} onOpenChange={setDeleting} runId={runId} name={name} isBuild={isBuild} after={onDeleted ?? (() => {})} />
+    </span>
+  );
+}
+
+// One build waiting on you. On the Review page it also has a checkbox (`selected`) and may
+// be flagged as a duplicate of another agent with the same name.
+export function AttentionRow({ build, selected, onSelect, duplicate = false }) {
   const fixing = needsFixing(build.status);
   const asking = build.status === "awaiting_answers";
+  const canEdit = useCanEdit();
+  const name = displayName(build);
+  const open = () => openAgent(build.run_id);
   return (
-    <div className={`attention-row ${fixing ? "fixing" : asking ? "asking" : "review"}`}>
+    <div className={`attention-row ${fixing ? "fixing" : asking ? "asking" : "review"} ${selected ? "selected" : ""}`}>
+      {onSelect && canEdit && (
+        <input type="checkbox" className="row-check" checked={!!selected} onChange={(e) => onSelect(e.target.checked)}
+               aria-label={`Select ${name}`} />
+      )}
       <BuildChip description={build.description} />
       <div className="attention-main">
-        <button className="attention-title clamp-1" onClick={() => openBuild(build.run_id)} title={build.description}>
-          {build.description}
-        </button>
+        <div className="attention-title-line">
+          <button className="attention-title clamp-1" onClick={open}>{name}</button>
+          {duplicate && <span className="tag-dup" title="Another agent or build has the same name">Duplicate</span>}
+        </div>
+        {build.description && build.description !== name && <div className="attention-request faint clamp-1" title={build.description}>{build.description}</div>}
         <div className="attention-sentence">
           {fixing ? "This build stopped. Try again?" : asking ? "Has questions for you" : "Ready for you to review"}
           <span className="faint"> · {fixing || asking ? timeAgo(build.step_started_at || build.started_at) : testRuns(build)}</span>
         </div>
       </div>
-      <button className="primary review-btn" onClick={() => openBuild(build.run_id)}>
-        {fixing ? <><RotateCcw />Retry</> : asking ? <><MessageCircleQuestion />Answer</> : "Review"}
+      <button className="small-btn open-btn" onClick={open}>
+        {fixing ? <><RotateCcw />Open</> : asking ? <><MessageCircleQuestion />Answer</> : "Open"}
       </button>
+      <ItemMenu runId={build.run_id} name={name} isBuild />
     </div>
   );
 }
@@ -48,10 +98,10 @@ export function AttentionRow({ build }) {
 export function BuildingRow({ build }) {
   useTick(true);
   return (
-    <button className="attention-row building" onClick={() => openBuild(build.run_id)}>
+    <button className="attention-row building" onClick={() => openAgent(build.run_id)}>
       <BuildChip description={build.description} />
       <div className="attention-main">
-        <span className="attention-title clamp-1">{build.description}</span>
+        <span className="attention-title clamp-1" title={build.description}>{displayName(build)}</span>
         <div className="attention-sentence live tone-violet">
           <span className="dot" />{friendlyStep(build)}…
           {build.step_started_at && <span className="faint"> · {duration(build.step_started_at)}</span>}
@@ -68,10 +118,13 @@ export function BuildCard({ build }) {
   useTick(running);
   const meta = STATUS[build.status] ?? STATUS.interrupted;
   return (
-    <button className={`build-card status-${build.status}`} onClick={() => openBuild(build.run_id)}>
+    <button className={`build-card status-${build.status}`} onClick={() => openAgent(build.run_id)}>
       <div className="build-card-top">
         <BuildChip description={build.description} size="sm" />
-        <span className="build-desc clamp-2">{build.description}</span>
+        <span className="build-card-names">
+          <span className="build-desc clamp-1">{displayName(build)}</span>
+          <span className="faint tiny clamp-1" title={build.description}>{build.description}</span>
+        </span>
       </div>
       <div className={`build-step tone-${meta.tone} ${running ? "live" : ""}`}>
         <span className="dot" />
@@ -92,34 +145,10 @@ export function BuildCard({ build }) {
   );
 }
 
-// run_id -> hosts, from what approved agents proved they use.
-let sitesCache = null;
-export function useAgentSites() {
-  const [map, setMap] = useState(sitesCache ?? {});
-  useEffect(() => {
-    if (sitesCache) return;
-    api.knowledge().then((graph) => {
-      const next = {};
-      for (const cap of graph.capabilities ?? []) {
-        const hosts = cap.endpoints.flatMap((e) => e.sites ?? []);
-        for (const a of cap.agents ?? []) next[a.run_id] = [...new Set([...(next[a.run_id] ?? []), ...hosts])];
-      }
-      sitesCache = next;
-      setMap(next);
-    }).catch(() => {});
-  }, []);
-  return map;
-}
-
-export function sitesFor(build, siteMap, registry = []) {
-  const fromRegistry = registry.filter((s) => s.description === build.description).map((s) => s.host);
-  return [...new Set([...(siteMap[build.run_id] ?? []), ...fromRegistry])];
-}
-
 // run_id -> { files, mode }. Build lists don't include these, so each agent's details are
 // fetched once per page load.
 const infoCache = new Map();
-function useRunInfo(runId) {
+export function useRunInfo(runId) {
   const [info, setInfo] = useState(() => infoCache.get(runId) ?? null);
   useEffect(() => {
     if (infoCache.has(runId)) return;
@@ -130,42 +159,4 @@ function useRunInfo(runId) {
     }).catch(() => {});
   }, [runId]);
   return info;
-}
-
-export function AgentTile({ build, sites = [] }) {
-  const Icon = iconFor(build.description);
-  const info = useRunInfo(build.run_id);
-  const files = info?.files;
-  return (
-    <article className="agent-tile">
-      <div className="agent-art" style={artStyle(build.description)}>
-        <span className="agent-art-icon"><Icon aria-hidden="true" /></span>
-        {info?.mode && <span className="mode-tag">{info.mode === "report" ? "Report" : "Chat"}</span>}
-        {build.runs > 0 && <span className="agent-art-runs">Used {build.runs}×</span>}
-      </div>
-      <div className="agent-body">
-        <button className="agent-title clamp-2" onClick={() => openAgent(build.run_id)} title={build.description}>
-          {build.description}
-        </button>
-        {sites.length > 0 && (
-          <div className="agent-sites" title="Websites this agent gets its information from">
-            <span className="faint tiny">Uses</span>
-            {sites.slice(0, 2).map((h) => <code key={h} className="site-chip">{h}</code>)}
-            {sites.length > 2 && <span className="faint tiny">+{sites.length - 2}</span>}
-          </div>
-        )}
-        <div className="faint tiny">Finished {timeAgo(build.finished_at || build.started_at)}</div>
-        <div className="agent-actions">
-          <button className="primary" onClick={() => openAgent(build.run_id)}><MessageSquare />Open</button>
-          <a className="btn" href={api.exportUrl(build.run_id)} title="Download the agent as a zip file"><Download />Download</a>
-        </div>
-        {files?.length > 0 && (
-          <button className="link update-link" onClick={() => openAgent(build.run_id)}
-                  title={`Works with ${files.map((f) => f.filename).join(", ")}`}>
-            <Upload />Upload new version of its data
-          </button>
-        )}
-      </div>
-    </article>
-  );
 }

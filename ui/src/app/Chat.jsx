@@ -2,15 +2,20 @@
 // composer. Replies take 15-25 s, so the conversation is polled while one is running.
 
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Copy, Loader2, Pin, PinOff, RotateCcw, Send, Sparkles } from "lucide-react";
+import { AlertTriangle, Copy, Loader2, Pin, PinOff, RotateCcw, Send, Sparkles, Square } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../api.js";
 import Answer from "../Answer.jsx";
+import { useCanEdit } from "../auth.jsx";
+import LiveProgress, { stoppedByYou } from "../live.jsx";
+import Outputs from "../Outputs.jsx";
 import { cleanInputs, defaultInputs, describeInputs } from "../InputsForm.jsx";
 import RunTrace from "../RunTrace.jsx";
-import { duration, useTick } from "../shared.jsx";
+import { duration } from "../shared.jsx";
 import { money } from "../ui.jsx";
 import AddToRoutine from "../build/AddToRoutine.jsx";
+import { RateButtons } from "../build/Rating.jsx";
+import { AddTestButton } from "../build/tests.jsx";
 import { SettingsButton } from "../build/UseTab.jsx";
 
 const GENERIC = ["What can you do?", "Give me a quick summary", "What should I look at first?"];
@@ -93,22 +98,20 @@ function UserBubble({ message, schema }) {
   );
 }
 
-function Thinking({ since }) {
-  useTick(true);
-  return (
-    <div className="thinking-line" aria-live="polite">
-      <span className="thinking-dots"><i /><i /><i /></span>Thinking… <span className="faint">{duration(since)}</span>
-    </div>
-  );
+function Thinking({ runId, since }) {
+  return <LiveProgress runId={runId} label="Thinking…" since={since} variant="dots" className="thinking-line" />;
 }
 
-function AgentCard({ message, question, runId, steps, onPin, onRetry, busy }) {
-  if (message.status === "running") return <div className="chat-row agent"><div className="agent-card"><Thinking since={message.created_at} /></div></div>;
+function AgentCard({ message, question, runId, steps, revision, onPin, onRetry, busy }) {
+  const canEdit = useCanEdit();
+  if (message.status === "running") return <div className="chat-row agent"><div className="agent-card"><Thinking runId={runId} since={message.created_at} /></div></div>;
   if (message.status === "failed") {
     return (
       <div className="chat-row agent">
         <div className="agent-card failed">
-          <p className="calm-error"><AlertTriangle />It couldn't answer that{message.error ? `: ${message.error}` : "."}</p>
+          {stoppedByYou(message.error)
+            ? <p className="calm-error stopped"><Square />You stopped this answer.</p>
+            : <p className="calm-error"><AlertTriangle />It couldn't answer that{message.error ? `: ${message.error}` : "."}</p>}
           {question && <button className="small-btn" disabled={busy} onClick={() => onRetry(question)}><RotateCcw />Try again</button>}
         </div>
       </div>
@@ -122,12 +125,16 @@ function AgentCard({ message, question, runId, steps, onPin, onRetry, busy }) {
     <div className="chat-row agent" data-message={message.id}>
       <div className="agent-card">
         <Answer text={message.content} className="plain" />
+        <Outputs outputs={message.outputs} />
         <div className="quiet-actions">
+          <RateButtons runId={runId} source="chat" sourceId={message.id} question={question?.content}
+                       answer={message.content} revision={message.revision ?? revision} />
           <button className="quiet-action" onClick={() => onPin(message, !message.pinned)}>
             {message.pinned ? <><PinOff />Unpin</> : <><Pin />Pin</>}
           </button>
           <button className="quiet-action" onClick={copy}><Copy />Copy</button>
-          <AddToRoutine runId={runId} question={question?.content} steps={steps} />
+          {canEdit && <AddToRoutine runId={runId} question={question?.content} steps={steps} />}
+          {canEdit && <AddTestButton runId={runId} question={question?.content} />}
           <span className="quiet-meta">
             {message.duration_ms != null && duration(0, message.duration_ms)}
             {message.cost_usd != null && ` · ${money(message.cost_usd)}`}
@@ -182,7 +189,7 @@ export function MessageList({ chat, run, runId, name, suggestions, onSuggest }) 
       {messages.map((m, i) => (m.role === "user"
         ? <UserBubble key={m.id} message={m} schema={run.sandbox?.inputs} />
         : <AgentCard key={m.id} message={m} question={[...messages.slice(0, i)].reverse().find((x) => x.role === "user")}
-                     runId={runId} steps={run.routine_steps ?? []} busy={chat.running}
+                     runId={runId} steps={run.routine_steps ?? []} revision={run.revision} busy={chat.running}
                      onPin={chat.pin} onRetry={(q) => chat.send(q, null)} />))}
     </div>
   );

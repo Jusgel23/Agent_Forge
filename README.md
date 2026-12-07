@@ -29,6 +29,7 @@ route --+-- "rewrite" --> coder
 Try it run (api/app/executor.py)   START -> tryit_prepare -> tryit_execute -> tryit_record -> END
 Chat (api/app/chats.py)            START -> chat_prepare -> chat_execute -> chat_record -> END
 Report (api/app/reports.py)        START -> report_prepare -> report_execute -> report_record -> END  (+ a scheduler loop)
+Tests (api/app/evals.py)           START -> eval_prepare -> eval_case (loops per test) -> eval_record -> END
 Routine (api/app/routines.py)      START -> routine_prepare -> routine_step (loops per step) -> routine_record -> END
 Docs ingest (api/app/ingest.py)    START -> load_index -> process_pages -> prune -> END (per source)
 ```
@@ -60,7 +61,7 @@ gateway/                  sandbox-gateway (tinyproxy): the api's one-way door in
 db/init/01_schema.sql     pgvector + the "logs" schema (runs once, on first start)
 db/init/02_docs.sql       docs.chunks: doc text + embeddings
 db/init/03_langgraph.sql  schema for LangGraph's saved workflow state
-db/init/04_embed_model.sql ... 12_reports.sql  later schema additions
+db/init/04_embed_model.sql ... 17_accounts.sql  later schema additions
 sandbox/                  checker container: server.py (HTTP), check.py (syntax, names, import, structure),
                           trace_run.py (runs main() or asks a question, records the run trace)
 mcp/                      MCP server (server.py): Agent Forge as tools for Claude Code / Claude Desktop
@@ -89,6 +90,12 @@ api/
     files.py    uploaded documents: store, profile, new versions, hand to builds and runs
     clarifier.py asks follow-up questions when a request is vague
     chats.py    chat with an agent on its app page (follow-ups keep context)
+    agentcfg.py model per agent, budgets, alerts
+    evals.py    tests: storage, suggestions, the test-runner graph, compare versions
+    ratings.py  👍/👎 and "Improve from feedback"
+    integrations.py keys (vault), destinations and delivery, publishing
+    templates.py starter templates
+    auth.py     accounts, sessions, roles
     reports.py  report cards: refresh, schedules, Home cards, history
     routines.py saved steps that run after each file update (a LangGraph graph)
     knowledge.py knowledge graph: extract on approval, two-stage lookup for new builds
@@ -155,6 +162,59 @@ one (removed sites aren't re-added automatically).
 URLs the code builds at runtime, internal names (`db`, `api`, ...) and raw IP addresses are always
 refused. The sandbox can't reach the db or the api; the api reaches the sandbox only through
 `sandbox-gateway`.
+
+## Reliability, reach and control
+
+**Model per agent.** Each agent runs on Fast (Haiku), Balanced (Sonnet) or Best (Opus), or
+Automatic: report agents and simple agents use Fast, agents on your files or multi-step
+workflows use Balanced. A simple report costs about $0.0006 on Fast versus $0.03 on Opus.
+
+**Budgets and alerts.** An optional monthly budget per agent: runs pause when it's reached.
+Scheduled runs also pause at `MONTHLY_BUDGET_USD`. Alerts (bell in the sidebar) report failed
+schedules, failed routines, failed deliveries and budgets reached (`files.alerts`).
+
+**Versions.** Every version of an agent's code is kept (`files.versions`; older builds are
+recovered from LangGraph checkpoints). Compare code (diff) or answers (ask two versions the same
+question side by side), and restore any version: it comes back as a new version, is re-checked
+in the sandbox and waits for review.
+
+**Tests (evals).** Save test questions with what a good answer must do, in plain English.
+They run automatically on every new version that passes the sandbox check, and on demand.
+Claude judges each answer (pass/fail with a reason), and the review screen shows the score and
+which tests got worse. "Suggest tests" drafts some from the plan.
+
+**Ratings.** 👍/👎 on any answer, with an optional note. "Improve from feedback" sends the 👎
+notes as feedback and builds a new version (which runs the tests). Any answer can become a test.
+
+**Live runs, Stop and charts.** While an agent runs you see what it's doing (tools called,
+results, writing), and can stop it. Agents can draw charts with matplotlib (saved to
+`AGENT_OUTPUT_DIR`); they're shown with the answer and served at `/outputs/<id>`.
+
+**Big documents.** Uploaded PDFs are indexed once (page-aware chunks plus embeddings), and
+generated agents search them semantically with the built-in `forge_docs` library
+(`search_documents`, `read_pages`, `list_documents`), citing pages. Exports include it.
+
+**Keys.** Store API keys (Under the hood → Keys), encrypted at rest; values are never shown
+again. An agent gets only the keys its code names (`os.environ["NAME"]`), and the planner is told
+which key names exist, so agents can use services that need a key.
+
+**Deliver results.** Send report updates, routine reports and webhook-triggered answers to
+Slack (incoming webhook), any webhook URL, or email (SMTP). Deliveries are logged; failures raise
+an alert.
+
+**Publish.** Per agent: a share link (a minimal public chat page), a private API key for
+`POST /v1/agents/{id}/ask` (shown once, stored hashed), and a webhook trigger URL
+(`POST /hooks/{token}`) that runs the agent from anywhere and delivers the result. In Claude
+Code / Desktop, the MCP server's `list_agents` and `ask_agent` tools use your agents directly.
+
+**Templates.** Starter templates on Home (spreadsheet Q&A, PDF assistant, weekly report, daily
+sports card, weather brief, topic explainer, what to watch, multi-step analysis).
+
+**Accounts.** Agent Forge is open until you create the first account (that account is an admin).
+After that, the web UI requires signing in. Roles: admin (everything, including people), member
+(build and use agents), viewer (use agents only). Passwords are hashed with scrypt; sessions are
+HttpOnly cookies. Internal callers (MCP server, egress proxy) don't go through nginx and aren't
+affected, so when deploying, publish only the ui port.
 
 ## Questions, run settings and routines
 

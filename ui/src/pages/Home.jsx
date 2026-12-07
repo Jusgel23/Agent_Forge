@@ -1,11 +1,14 @@
 // Home: a one-line status, "What do you want to build?", what needs your attention,
 // and your finished agents.
 
-import { Bot, CheckCircle2, PartyPopper, Wallet } from "lucide-react";
+import { CheckCircle2, PartyPopper, Wallet } from "lucide-react";
 import { BuildBox } from "../NewBuild.jsx";
 import YourCards from "./Cards.jsx";
-import { Empty, SkeletonCard, money } from "../ui.jsx";
-import { AgentTile, AttentionRow, BuildingRow, attentionGroups, sitesFor, useAgentSites } from "./buildParts.jsx";
+import { AgentGallery, KpiRow } from "./Dashboard.jsx";
+import RunsChart from "../charts/RunsChart.jsx";
+import { PageHeader, SkeletonCard, money } from "../ui.jsx";
+import { AttentionRow, BuildingRow, attentionGroups } from "./buildParts.jsx";
+import { useHiddenRuns } from "../build/Danger.jsx";
 
 export function StatusLine({ dash }) {
   if (!dash) return <div className="status-line"><span className="skeleton" style={{ width: 320, height: 14 }} /></div>;
@@ -27,8 +30,12 @@ export function StatusLine({ dash }) {
 }
 
 export function AttentionList({ dash, limit }) {
+  const hidden = useHiddenRuns();
   if (!dash) return <><SkeletonCard lines={2} /><SkeletonCard lines={2} /></>;
-  const { building, todo } = attentionGroups(dash.builds);
+  const { building, todo } = attentionGroups(dash.builds.filter((b) => !hidden.has(b.run_id)));
+  // The same number as the sidebar's Review badge (minus anything deleted a moment ago).
+  const justDeleted = attentionGroups(dash.builds.filter((b) => hidden.has(b.run_id))).todo.length;
+  const total = Math.max(0, (dash.counts?.needs_you ?? todo.length) - justDeleted);
   const shown = limit ? todo.slice(0, limit) : todo;
   return (
     <div className="attention-list">
@@ -40,53 +47,52 @@ export function AttentionList({ dash, limit }) {
         <div className="all-clear small-clear"><CheckCircle2 aria-hidden="true" /><span className="muted small">Nothing else needs you right now.</span></div>
       )}
       {shown.map((b) => <AttentionRow key={b.run_id} build={b} />)}
-      {limit && todo.length > limit && <a className="link-quiet small more" href="#/review">See all {todo.length}</a>}
+      {limit && todo.length > limit && <a className="link-quiet small more" href="#/review">See all {total}</a>}
     </div>
   );
 }
 
-export function AgentGrid({ dash, agents, limit }) {
-  const siteMap = useAgentSites();
-  if (!dash) return <div className="tile-grid">{[0, 1, 2].map((i) => <SkeletonCard key={i} lines={4} height={260} />)}</div>;
-  if (!agents.length) {
-    return <div className="card"><Empty icon={Bot}>No finished agents yet. When you approve a build, it shows up here.</Empty></div>;
-  }
-  return (
-    <div className="tile-grid">
-      {agents.slice(0, limit).map((b) => <AgentTile key={b.run_id} build={b} sites={sitesFor(b, siteMap, dash.integrations.registry_sites)} />)}
-    </div>
-  );
-}
-
+// Returning users (3+ agents) get a compact build box with the templates folded away, then
+// what needs them, their agents, and the numbers. New users keep the templates up front.
 export default function Home({ dash, onStarted }) {
-  const agents = dash?.builds.filter((b) => b.status === "approved") ?? [];
+  const hidden = useHiddenRuns();
+  const count = (dash?.agents ?? []).filter((a) => !hidden.has(a.run_id)).length;
+  const returning = count >= 3;
+
+  const attention = (
+    <section className="home-section" key="attention">
+      <div className="section-head">
+        <h2>Needs your attention</h2>
+        <a className="link-quiet small" href="#/review">Open Review</a>
+      </div>
+      <AttentionList dash={dash} limit={5} />
+    </section>
+  );
+  const agents = (
+    <section className="home-section" key="agents">
+      <div className="section-head">
+        <h2>Your agents</h2>
+        {count > (returning ? 8 : 6) && <a className="link-quiet small" href="#/agents">See all {count}</a>}
+      </div>
+      <AgentGallery dash={dash} limit={returning ? 8 : 6} />
+    </section>
+  );
+  const numbers = (
+    <section className="home-section" key="numbers">
+      {returning && <div className="section-head"><h2>Activity</h2></div>}
+      <KpiRow dash={dash} />
+      {dash?.runs_daily && <RunsChart daily={dash.runs_daily} />}
+    </section>
+  );
+  const cards = <YourCards key="cards" />;
+
   return (
     <div className="page home">
-      <StatusLine dash={dash} />
-      <YourCards />
-
-      <section className="home-hero">
-        <div className="hero-glow" aria-hidden="true" />
-        <h1 className="hero-title">What do you want to <span className="gradient-text">build?</span></h1>
-        <BuildBox onStarted={onStarted} />
+      <PageHeader eyebrow={<StatusLine dash={dash} />} title="What do you want to build?" />
+      <section className="home-hero" aria-label="Build an agent">
+        <BuildBox onStarted={onStarted} compact={returning} />
       </section>
-
-      <section className="home-section">
-        <div className="section-head">
-          <h2>Needs your attention</h2>
-          <a className="link-quiet small" href="#/review">Open Review</a>
-        </div>
-        <AttentionList dash={dash} limit={5} />
-      </section>
-
-      <section className="home-section">
-        <div className="section-head">
-          <h2>Your agents</h2>
-          {agents.length > 4 && <a className="link-quiet small" href="#/agents">See all {agents.length}</a>}
-        </div>
-        <AgentGrid dash={dash} agents={agents} limit={4} />
-      </section>
+      {returning ? [attention, cards, agents, numbers] : [numbers, cards, attention, agents]}
     </div>
   );
 }
-

@@ -1,18 +1,19 @@
-// The full build list (Under the hood > All builds) and one build's page.
+// The full build list (Under the hood > All builds). One build's page is RunView.jsx.
 
 import { useState } from "react";
-import { ArrowLeft, Hammer, Search } from "lucide-react";
-import RunView from "../RunView.jsx";
+import { Hammer, Search } from "lucide-react";
 import { navigate } from "../router.js";
 import { Empty, STATUS_FILTERS, SkeletonCard } from "../ui.jsx";
 import { BuildCard } from "./buildParts.jsx";
+import { useHiddenRuns } from "../build/Danger.jsx";
 
 export function BuildsList({ dash, status }) {
   const [query, setQuery] = useState("");
   const filter = STATUS_FILTERS.find((c) => c.key === status);
-  const builds = dash?.builds ?? [];
+  const hidden = useHiddenRuns();
+  const builds = (dash?.builds ?? []).filter((b) => !hidden.has(b.run_id));
   const q = query.trim().toLowerCase();
-  const shown = builds.filter((b) => (!filter || filter.match(b.status)) && (!q || b.description.toLowerCase().includes(q) || b.run_id.startsWith(q)));
+  const shown = builds.filter((b) => (!filter || filter.match(b.status)) && (!q || b.description.toLowerCase().includes(q) || (b.display_name ?? "").toLowerCase().includes(q) || b.run_id.startsWith(q)));
   const setStatus = (key) => navigate(`/system?tab=builds${key ? `&status=${key}` : ""}`);
 
   return (
@@ -44,15 +45,3 @@ export function BuildsList({ dash, status }) {
   );
 }
 
-// `section`: "try" scrolls to Try it; "logs" opens Details on the logs.
-export function BuildDetail({ runId, section, onChange }) {
-  const back = () => (window.history.length > 1 ? window.history.back() : navigate("/"));
-  return (
-    <div className="page detail">
-      <div className="detail-bar">
-        <button className="back" onClick={back}><ArrowLeft />Back</button>
-      </div>
-      <RunView key={runId} runId={runId} section={section} onChange={onChange} onOpenBuild={(id) => navigate(`/builds/${id}`)} />
-    </div>
-  );
-}

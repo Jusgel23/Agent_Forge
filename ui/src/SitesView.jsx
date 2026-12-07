@@ -7,6 +7,7 @@ import { api } from "./api.js";
 import { timeAgo } from "./shared.jsx";
 import { Ban, Globe, ListChecks, ShieldCheck, Trash2 } from "lucide-react";
 import { IconChip, SkeletonCard } from "./ui.jsx";
+import { displayName } from "./build/Header.jsx";
 
 export default function SitesView({ onOpenBuild }) {
   const [data, setData] = useState(null);
@@ -27,8 +28,8 @@ export default function SitesView({ onOpenBuild }) {
 
   const intro = (
     <p className="muted small tab-intro">
-      A running agent can reach the default sites, the egress registry, and the sites written as URLs in its own code.
-      Everything else is blocked. A site joins the registry when you approve a build whose current code ran successfully and uses it.
+      A running agent can visit the sites that are always allowed, the sites your approved agents use, and the sites written in its own code.
+      Everything else is blocked. A site is added here when you approve an agent that ran successfully and uses it.
     </p>
   );
   if (error && !data) return <>{intro}<p className="error">{error}</p></>;
@@ -42,23 +43,23 @@ export default function SitesView({ onOpenBuild }) {
       {error && <p className="error">{error}</p>}
 
       <div className="panel">
-        <div className="card-title"><IconChip icon={ShieldCheck} tone="teal" size="sm" /><h3>Egress registry</h3><span className="count-chip tone-teal">{active.length}</span></div>
+        <div className="card-title"><IconChip icon={ShieldCheck} tone="teal" size="sm" /><h3>Websites agents can visit</h3><span className="count-chip tone-teal">{active.length}</span></div>
         {active.length === 0 ? (
           <p className="muted small">None yet. Approve a build that ran successfully and uses a new site.</p>
         ) : (
           <table>
-            <thead><tr><th>Site</th><th>Validated by</th><th>Added</th><th></th></tr></thead>
+            <thead><tr><th>Site</th><th>Added by</th><th>Added</th><th></th></tr></thead>
             <tbody>
               {active.map((s) => (
                 <tr key={s.host}>
                   <td><span className="host-cell"><Globe aria-hidden="true" /><code>{s.host}</code></span>{s.about && <div className="muted small">{s.about}</div>}</td>
                   <td>
                     {s.source_run_id
-                      ? <button className="link" onClick={() => onOpenBuild(s.source_run_id)}>{s.description || s.source_run_id}</button>
+                      ? <button className="link" onClick={() => onOpenBuild(s.source_run_id)} title={s.description}>{s.description || s.display_name ? displayName(s) : s.source_run_id}</button>
                       : s.description}
                   </td>
                   <td className="muted small">{timeAgo(s.added_at)}</td>
-                  <td><button className="small-btn danger" onClick={() => remove(s.host)}><Trash2 />Remove</button></td>
+                  <td><button className="small-btn danger edit-only" onClick={() => remove(s.host)}><Trash2 />Remove</button></td>
                 </tr>
               ))}
             </tbody>
@@ -67,8 +68,8 @@ export default function SitesView({ onOpenBuild }) {
       </div>
 
       <div className="panel">
-        <div className="card-title"><IconChip icon={ListChecks} tone="violet" size="sm" /><h3>Default sites</h3><span className="count-chip tone-violet">{data.defaults.length}</span></div>
-        <p className="muted small">From <code>egress/allowlist</code>. The Claude API is always allowed too.</p>
+        <div className="card-title"><IconChip icon={ListChecks} tone="violet" size="sm" /><h3>Always allowed</h3><span className="count-chip tone-violet">{data.defaults.length}</span></div>
+        <p className="muted small">Allowed for every agent, along with the Claude API.</p>
         <p>{data.defaults.map((h) => <code key={h} className="trace-tool">{h}</code>)}</p>
       </div>
 

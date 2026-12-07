@@ -36,6 +36,7 @@ from app.allowlist import *
 from app.clarifier import *
 from app.coder import *
 from app.files import *
+from app.integrations import keys_note
 from app.knowledge import *
 from app.config import *
 from app.logs import *
@@ -46,7 +47,8 @@ from app.sandbox_client import *
 from app.specialists import *
 
 __all__ = ["step", "get_checkpointer", "open_workflow", "close_workflow", "start_build", "resume_build",
-           "answer_questions", "reopen_build", "retry_build", "build_state"]
+           "answer_questions", "reopen_build", "retry_build", "build_state", "list_versions", "restore_build",
+           "record_version", "add_review_hook"]
 
 
 class BuildState(typing.TypedDict, total=False):
@@ -156,13 +158,30 @@ async def ask_user(state: BuildState):
 
 async def reasoner(state: BuildState):
     parts = [state["description"], clarifications_text(state.get("clarifications")),
-             files_text(await _files(state)), allowed_sites_note(), state.get("known") or ""]
+             files_text(await _files(state)), allowed_sites_note(), keys_note(), state.get("known") or ""]
     result = await reasoner_agent.run("\n\n".join(p for p in parts if p))
+    name = plan_name(result.output)
+    if name:   # the agent's display name, unless you've already renamed it
+        from app.db import pool
+        async with pool.connection() as conn:
+            await conn.execute("UPDATE logs.runs SET name = coalesce(name, %s) WHERE run_id = %s",
+                               (name, current_run_id.get()))
     return {"scope": result.output}
 
 
 async def retrieve(state: BuildState):
     return {"docs": await retrieve_for(state["description"])}
+
+
+async def record_version(run_id, revision: int, code: str, source: str, note: str | None = None) -> None:
+    """Keep every version of the code (files.versions), so it can be compared and restored."""
+    from app.db import pool
+    async with pool.connection() as conn:
+        await conn.execute(
+            """INSERT INTO files.versions (run_id, revision, code, source, note) VALUES (%s, %s, %s, %s, %s)
+               ON CONFLICT (run_id, revision) DO UPDATE SET code = EXCLUDED.code, source = EXCLUDED.source,
+                                                            note = EXCLUDED.note, created_at = now()""",
+            (run_id, revision, code, source, note))
 
 
 async def coder(state: BuildState):
@@ -176,17 +195,22 @@ async def coder(state: BuildState):
         feedback=state.get("feedback"),
         known=state.get("known"),
         files="\n\n".join(p for p in (files_text(await _files(state)),
-                                        clarifications_text(state.get("clarifications"))) if p),
+                                        clarifications_text(state.get("clarifications")), keys_note()) if p),
     )
     result = await coder_agent.run(prompt)
     code = extract_code(result.output)
     await update_run(current_run_id.get(), "running", output=result.output, code=code)
-    return {"output": result.output, "code": code, "revision": state.get("revision", 0) + 1, "feedback": None}
+    revision = state.get("revision", 0) + 1
+    await record_version(current_run_id.get(), revision, code, "coder",
+                         state.get("feedback") or ("fixing the safety check" if sandbox and not sandbox.get("ok") else None))
+    return {"output": result.output, "code": code, "revision": revision, "feedback": None}
 
 
 async def check(state: BuildState):
     """Send the code to the sandbox container for checking."""
-    report = await check_code(state["code"], files_payload(await _files(state)))
+    files = await _files(state)
+    await ensure_indexes(files)
+    report = await check_code(state["code"], files_payload(files))
     update = {"sandbox": report}
     if not report["ok"]:
         update["auto_fixes"] = state.get("auto_fixes", 0) + 1
@@ -256,7 +280,9 @@ async def merge(state: BuildState):
     except MergeError as exc:
         return {"merge_error": str(exc)}   # keep feedback: the coder will do a full rewrite with it
     await update_run(current_run_id.get(), "running", code=code)
-    return {"code": code, "revision": state.get("revision", 0) + 1, "feedback": None, "merge_error": None}
+    revision = state.get("revision", 0) + 1
+    await record_version(current_run_id.get(), revision, code, "merge", state.get("feedback"))
+    return {"code": code, "revision": revision, "feedback": None, "merge_error": None}
 
 
 # ---------- routing ----------
@@ -342,6 +368,22 @@ async def open_workflow() -> None:
     _app = build_graph().compile(checkpointer=checkpointer)
     await refresh_registry()
     await recover_runs()
+    _launch(_name_agents())
+
+
+async def _name_agents() -> None:
+    """Give agents without a name one (from their plan, or a short Haiku-written one)."""
+    from app.naming import backfill_names
+
+    async def scope_of(run_id):
+        return ((await _app.aget_state(_config(run_id))).values or {}).get("scope")
+
+    try:
+        named = await backfill_names(plan_name, scope_of)
+        if named:
+            print(f"[workflow] named {named} agents", flush=True)
+    except Exception as exc:
+        await log_error("workflow.naming", exc)
 
 
 async def recover_runs() -> None:
@@ -399,6 +441,9 @@ async def _drive(run_id, graph_input) -> None:
         snapshot = await _app.aget_state(_config(run_id))
         if _paused(snapshot):   # stopped at ask_user or human_review
             await update_run(run_id, _paused_status(snapshot))
+            if _waiting_for(snapshot) == "review":
+                for hook in _review_hooks:
+                    _launch(_safe_hook(hook, run_id))
         else:
             await update_run(run_id, "approved", finished=True)
     except Exception as exc:
@@ -406,10 +451,25 @@ async def _drive(run_id, graph_input) -> None:
         await update_run(run_id, "failed", finished=True)
 
 
+_review_hooks: list = []   # async callbacks(run_id) when a build pauses for review (tests use this)
+
+
+def add_review_hook(fn) -> None:
+    _review_hooks.append(fn)
+
+
 def _launch(coro) -> None:
     task = asyncio.create_task(coro)
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
+
+
+async def _safe_hook(hook, run_id) -> None:
+    current_run_id.set(run_id)
+    try:
+        await hook(run_id)
+    except Exception as exc:
+        await log_error("workflow.review_hook", exc)
 
 
 async def start_build(description: str, file_ids: list | None = None):
@@ -423,7 +483,8 @@ async def start_build(description: str, file_ids: list | None = None):
 
 async def resume_build(run_id, approved: bool, feedback: str | None) -> None:
     current_run_id.set(run_id)
-    await update_run(run_id, "running")
+    # Approving shows "approved" at once; saving its sites and learning from it finish quietly after.
+    await update_run(run_id, "approved" if approved else "running")
     _launch(_drive(run_id, Command(resume={"approved": approved, "feedback": feedback})))
 
 
@@ -460,8 +521,53 @@ async def retry_build(run_id) -> bool:
 
 def plan_name(scope: str | None) -> str | None:
     """The short name the planner gave the agent ("Name: Golf Round Insights"), if any."""
-    match = re.search(r"^\W*Name\W*:?\**\s*(.+)$", scope or "", re.M | re.I)
-    return match.group(1).strip(" *\"'")[:60] if match else None
+    # Only the planner's own section line ("Name: X" or "**Name:** X"), not a "- name: str" field in a tool list
+    match = re.search(r"^[ \t]*\**Name\**[ \t]*:[ \t]*\**[ \t]*(.+)$", scope or "", re.M)
+    name = match.group(1).strip(" *\"'`") if match else ""
+    return name[:60] if len(name) >= 3 and not re.fullmatch(r"(str|int|float|bool|list|dict|none)", name, re.I) else None
+
+
+async def list_versions(run_id) -> list[dict]:
+    """Every version of the agent's code, newest first. Builds from before version history
+    existed get theirs recovered once from LangGraph's saved checkpoints."""
+    from app.db import pool
+    async with pool.connection() as conn:
+        cursor = conn.cursor(row_factory=dict_row)
+        await cursor.execute("SELECT count(*)::int AS n FROM files.versions WHERE run_id = %s", (run_id,))
+        if not (await cursor.fetchone())["n"]:
+            seen = {}
+            async for snapshot in _app.aget_state_history(_config(run_id)):
+                values = snapshot.values or {}
+                if values.get("code") and values.get("revision") and values["revision"] not in seen:
+                    seen[values["revision"]] = values["code"]
+            for revision, code in seen.items():
+                await record_version(run_id, revision, code, "history")
+        await cursor.execute(
+            """SELECT revision, source, note, created_at, length(code) AS size, code FROM files.versions
+               WHERE run_id = %s ORDER BY revision DESC""", (run_id,))
+        return await cursor.fetchall()
+
+
+async def restore_build(run_id, revision: int) -> int:
+    """Bring back an earlier version as a new version (it is re-checked in the sandbox, then waits
+    for your review). Returns the new version number. Raises ValueError if there's no such version."""
+    versions = {v["revision"]: v for v in await list_versions(run_id)}
+    old = versions.get(revision)
+    if old is None:
+        raise ValueError(f"there is no version {revision}")
+    current_run_id.set(run_id)
+    snapshot = await _app.aget_state(_config(run_id))
+    new_revision = (snapshot.values or {}).get("revision", 0) + 1
+    note = f"restored from version {revision}"
+    await record_version(run_id, new_revision, old["code"], "restore", note)
+    await log_feedback(note, False)
+    # Write it as if merge had just produced it; merge's next step is the sandbox check.
+    await _app.aupdate_state(_config(run_id), {"code": old["code"], "revision": new_revision, "feedback": None,
+                                               "merge_error": None, "auto_fixes": 0, "approved": False},
+                             as_node="merge")
+    await update_run(run_id, "running", code=old["code"], reopened=True)
+    _launch(_drive(run_id, None))
+    return new_revision
 
 
 async def build_state(run_id) -> dict:
@@ -480,7 +586,7 @@ async def build_state(run_id) -> dict:
         "scope": values.get("scope"),
         "name": plan_name(values.get("scope")),
         "code": values.get("code"),
-        "sandbox": {k: values["sandbox"].get(k) for k in ("ok", "stage", "errors", "warnings", "kind", "graph", "inputs")}
+        "sandbox": {k: values["sandbox"].get(k) for k in ("ok", "stage", "errors", "warnings", "kind", "graph", "inputs", "structure")}
                    if values.get("sandbox") else None,
         "approved": values.get("approved", False),
         "known_matches": values.get("known_matches"),

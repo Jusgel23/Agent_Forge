@@ -1,6 +1,7 @@
 // Everything logged for one run, grouped by table. Model calls expand to show the
 // response, and can load the full prompt on demand (prompts are large).
 
+import { clockTime } from "./shared.jsx";
 import { Fragment, useEffect, useState } from "react";
 import { api } from "./api.js";
 import { RefreshCw } from "lucide-react";
@@ -50,7 +51,7 @@ export default function LogsView({ runId }) {
   );
 }
 
-const time = (v) => (v ? new Date(v).toLocaleTimeString() : "");
+const time = (v) => clockTime(v, { seconds: true });
 const ms = (v) => (v == null ? "" : v < 1000 ? `${v} ms` : `${(v / 1000).toFixed(1)} s`);
 
 function LogTable({ title, rows, columns, detail }) {

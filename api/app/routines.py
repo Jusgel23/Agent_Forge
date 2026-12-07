@@ -19,8 +19,10 @@ from langgraph.graph import *
 from psycopg.rows import *
 from psycopg.types.json import *
 
+from app.agentcfg import *
 from app.db import *
 from app.executor import *
+from app.integrations import deliver
 from app.files import *
 from app.logs import *
 from app.workflow import *
@@ -110,7 +112,8 @@ async def routine_step(state: RoutineState):
                              stderr=result.get("stderr") or "", duration_ms=result.get("duration_ms"),
                              trace=trace, cost_usd=cost or None)
     entry = {"step": state["steps"][index], "ok": ok, "answer": answer, "error": error,
-             "duration_ms": result.get("duration_ms"), "cost_usd": round(cost, 6), "trace": trace}
+             "duration_ms": result.get("duration_ms"), "cost_usd": round(cost, 6), "trace": trace,
+             "outputs": result.get("outputs") or []}
     async with pool.connection() as conn:   # saved right away, so the UI shows each step as it lands
         await conn.execute("UPDATE files.routine_runs SET results = results || %s::jsonb WHERE id = %s",
                            (Jsonb([entry]), state["routine_run_id"]))
@@ -121,6 +124,17 @@ async def routine_step(state: RoutineState):
 async def routine_record(state: RoutineState):
     drop_egress_token(state.get("token", ""))
     status = "failed" if state.get("failed") == len(state["steps"]) else "done"
+    async with pool.connection() as conn:
+        cursor = conn.cursor(row_factory=dict_row)
+        await cursor.execute("SELECT results FROM files.routine_runs WHERE id = %s", (state["routine_run_id"],))
+        results = (await cursor.fetchone())["results"]
+    report = "\n\n".join(f"## {r['step']}\n\n{r['answer'] if r['ok'] else '(failed)'}" for r in results)
+    await deliver(current_run_id.get(), "routine", "Routine report", report,
+                  outputs=[o for r in results for o in r.get("outputs") or []])
+    if state.get("failed"):
+        await add_alert(current_run_id.get(), "routine_failed",
+                        f"{state['failed']} of {len(state['steps'])} routine questions failed",
+                        "Open the agent's Data & routine tab to see the report.")
     async with pool.connection() as conn:
         await conn.execute(
             "UPDATE files.routine_runs SET status = %s, cost_usd = %s, finished_at = now() WHERE id = %s",

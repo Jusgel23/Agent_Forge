@@ -1,7 +1,9 @@
 """Sandbox server. The only way code gets into this container.
 
   POST /check  {"code": "..."}                     -> check report (JSON). Offline.
-  POST /run    {"code", "agent_model", "api_key", "question"?}  -> runs main(), or asks the agent the question
+  POST /run    {"code", "agent_model", "api_key", "question"?, "run_key"?}  -> runs main(), or asks the agent
+  GET  /progress/<run_key>?since=N                 -> live events of a run in progress (tools called, ...)
+  POST /stop/<run_key>                             -> stop a run in progress
   GET  /health                                     -> {"status": "ok"}
 
 Each request writes the code to a fresh temp folder and runs it in a separate process
@@ -30,10 +32,22 @@ TIMEOUT_S = int(os.getenv("CHECK_TIMEOUT_S", "60"))
 RUN_TIMEOUT_S = int(os.getenv("RUN_TIMEOUT_S", "900"))
 EGRESS_PROXY = os.getenv("EGRESS_PROXY", "http://egress:8888")
 MAX_REQUEST_BYTES = 80_000_000   # code plus uploaded documents (base64)
+# Files an agent can hand back (charts, spreadsheets, reports, documents) from AGENT_OUTPUT_DIR.
+OUTPUT_TYPES = {
+    "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "svg": "image/svg+xml",
+    "csv": "text/csv", "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "pdf": "application/pdf", "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "md": "text/markdown", "txt": "text/plain", "json": "application/json",
+}
+MAX_OUTPUT_BYTES = 10_000_000
+MAX_OUTPUTS = 12
+_active: dict = {}   # run_key -> {"proc", "progress", "stopped"}: runs in progress, for /progress and /stop
 CHILD_ENV = {
     "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
     "HOME": "/tmp",
     "PYDANTIC_AI_NO_BANNER": "1",
+    "HF_HUB_OFFLINE": "1",              # forge_docs: the embedding model is baked into the image
+    "FASTEMBED_CACHE": "/models",
     # Checks build the Agent without calling the model. The client wants a key to
     # exist, so checks get a placeholder; with no network, it couldn't be used anyway.
     "ANTHROPIC_API_KEY": "placeholder-for-checks",
@@ -87,7 +101,8 @@ def run_check(code: str, files: list | None = None) -> dict:
 
 
 def run_agent(code: str, agent_model: str, api_key: str, question: str | None = None,
-              egress_token: str | None = None, files: list | None = None, inputs: dict | None = None) -> dict:
+              egress_token: str | None = None, files: list | None = None, inputs: dict | None = None,
+              run_key: str | None = None, secrets: dict | None = None) -> dict:
     """Run the file as a script (so main() runs), or ask its agent `question` instead.
     Network access only via the proxy. The API key and the run's egress token are passed
     per run and never stored here."""
@@ -107,6 +122,14 @@ def run_agent(code: str, agent_model: str, api_key: str, question: str | None = 
         code_path = os.path.join(folder, "agent.py")
         trace_path = os.path.join(folder, "trace.json")
         env["AGENT_FILES_DIR"] = write_files(folder, files)
+        env["AGENT_OUTPUT_DIR"] = os.path.join(folder, "outputs")      # charts the agent draws go here
+        os.makedirs(env["AGENT_OUTPUT_DIR"], exist_ok=True)
+        env["AGENT_PROGRESS_FILE"] = os.path.join(folder, "progress.jsonl")
+        env["MPLCONFIGDIR"] = os.path.join(folder, ".matplotlib")     # matplotlib needs a writable folder
+        env["MPLBACKEND"] = "Agg"
+        for name, value in (secrets or {}).items():   # the user's keys this agent's code names
+            if isinstance(name, str) and name.isupper() and name not in env and isinstance(value, str):
+                env[name] = value
         with open(code_path, "w", encoding="utf-8") as f:
             f.write(code)
         started = time.perf_counter()
@@ -118,30 +141,92 @@ def run_agent(code: str, agent_model: str, api_key: str, question: str | None = 
                 with open(inputs_path, "w", encoding="utf-8") as fh:
                     json.dump(inputs, fh)
                 command.append(inputs_path)
-            proc = subprocess.run(command, capture_output=True, text=True,
-                                  timeout=RUN_TIMEOUT_S, cwd=folder, env=env)
-            exit_code, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
-        except subprocess.TimeoutExpired as exc:
-            exit_code = None
-            stdout = (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            stderr = f"Run timed out after {RUN_TIMEOUT_S}s."
+            proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    cwd=folder, env=env)
+            if run_key:
+                _active[run_key] = {"proc": proc, "progress": env["AGENT_PROGRESS_FILE"], "stopped": False}
+            try:
+                stdout, stderr = proc.communicate(timeout=RUN_TIMEOUT_S)
+                exit_code = proc.returncode
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                stdout, _ = proc.communicate()
+                exit_code, stderr = None, f"Run timed out after {RUN_TIMEOUT_S}s."
+            if run_key and _active.get(run_key, {}).get("stopped"):
+                exit_code, stderr = None, "Stopped by you."
+        finally:
+            if run_key:
+                _active.pop(run_key, None)
         try:
             with open(trace_path, encoding="utf-8") as f:
                 trace = json.load(f)
         except (OSError, ValueError):
             trace = None   # e.g. it crashed while importing, before the agent ran
-    return {"ok": exit_code == 0, "exit_code": exit_code, "stdout": stdout[-20000:], "stderr": stderr[-20000:],
-            "trace": trace, "duration_ms": int((time.perf_counter() - started) * 1000)}
+        outputs = collect_outputs(env["AGENT_OUTPUT_DIR"])
+    return {"ok": exit_code == 0, "exit_code": exit_code, "stdout": (stdout or "")[-20000:],
+            "stderr": (stderr or "")[-20000:], "trace": trace, "outputs": outputs,
+            "duration_ms": int((time.perf_counter() - started) * 1000)}
+
+
+def collect_outputs(folder: str) -> list[dict]:
+    """Files the agent saved to AGENT_OUTPUT_DIR (charts, spreadsheets, PDFs, documents), small enough to send."""
+    out = []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return out
+    for name in names:
+        path = os.path.join(folder, name)
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if ext not in OUTPUT_TYPES or not os.path.isfile(path) or os.path.getsize(path) > MAX_OUTPUT_BYTES:
+            continue
+        with open(path, "rb") as fh:
+            out.append({"name": name, "mime": OUTPUT_TYPES[ext], "data_b64": base64.b64encode(fh.read()).decode()})
+        if len(out) >= MAX_OUTPUTS:
+            break
+    return out
+
+
+def read_progress(run_key: str, since: int) -> dict:
+    run = _active.get(run_key)
+    if run is None:
+        return {"running": False, "events": []}
+    try:
+        with open(run["progress"], encoding="utf-8") as fh:
+            lines = fh.readlines()
+    except OSError:
+        lines = []
+    events = []
+    for line in lines[since:]:
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            pass
+    return {"running": True, "events": events, "next": since + len(events)}
+
+
+def stop_run(run_key: str) -> bool:
+    run = _active.get(run_key)
+    if run is None:
+        return False
+    run["stopped"] = True
+    run["proc"].kill()
+    return True
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             self._send(200, {"status": "ok"})
+        elif self.path.startswith("/progress/"):
+            key, _, since = self.path[len("/progress/"):].partition("?since=")
+            self._send(200, read_progress(key, int(since) if since.isdigit() else 0))
         else:
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.path.startswith("/stop/"):
+            return self._send(200, {"stopped": stop_run(self.path[len("/stop/"):])})
         if self.path not in ("/check", "/run"):
             return self._send(404, {"error": "not found"})
         length = int(self.headers.get("Content-Length", 0))
@@ -157,7 +242,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(200, run_agent(code, body.get("agent_model") or "claude-opus-5-5", body.get("api_key") or "",
                                       (body.get("question") or "").strip() or None, body.get("egress_token"),
-                                      body.get("files"), body.get("inputs") if isinstance(body.get("inputs"), dict) else None))
+                                      body.get("files"), body.get("inputs") if isinstance(body.get("inputs"), dict) else None,
+                                      str(body.get("run_key") or "")[:64] or None,
+                                      body.get("secrets") if isinstance(body.get("secrets"), dict) else None))
 
     def _send(self, status: int, body: dict):
         data = json.dumps(body).encode()

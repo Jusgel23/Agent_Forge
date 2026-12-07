@@ -13,7 +13,7 @@ export const roleName = (agent) =>
   ({ reasoner: "Planner", knowledge_match: "Knowledge match" }[agent] ??
     agent.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase()));
 
-export default function RoleBars({ roles }) {
+export default function RoleBars({ roles, title = "Cost by role" }) {
   const [ref, width] = useWidth();
   const [hover, setHover] = useState(null);
   const sorted = [...roles].sort((a, b) => b.cost_usd - a.cost_usd);
@@ -22,7 +22,7 @@ export default function RoleBars({ roles }) {
   const height = sorted.length * ROW;
 
   return (
-    <ChartCard title="Cost by role" icon={Users} tone="magenta"
+    <ChartCard title={title} icon={Users} tone="magenta"
                summary={<><strong>{money(sorted.reduce((s, r) => s + r.cost_usd, 0))}</strong> <span className="muted">across {sorted.length} roles</span></>}
                columns={[
                  { label: "Role", value: (r) => roleName(r.agent) },

@@ -36,7 +36,7 @@ server = MCPServer(
 # ---------- talking to the api ----------
 
 async def _api(method: str, path: str, **kwargs) -> dict | list:
-    async with httpx.AsyncClient(base_url=API_URL, timeout=60) as client:
+    async with httpx.AsyncClient(base_url=API_URL, timeout=600) as client:   # asking an agent can take minutes
         response = await client.request(method, path, **kwargs)
         if response.status_code >= 400:
             try:
@@ -229,6 +229,31 @@ async def run_agent(run_id: str, question: str = "", inputs: dict | None = None,
     if not wait:
         return {"run_id": run_id, "next": "Call get_build; last_run shows the result when it finishes."}
     return _summary(await _wait_for_execution(run_id))
+
+
+@server.tool()
+async def list_agents() -> list[dict]:
+    """List your finished (approved) agents: id, name, what each does, and whether it's a
+    report agent (one fixed update) or answers questions. Use ask_agent to use one."""
+    dash = await _api("GET", "/dashboard")
+    builds = {b["run_id"]: b for b in dash.get("builds", [])}
+    return [{"agent_id": a["run_id"], "description": (builds.get(a["run_id"]) or {}).get("description"),
+             "kind": a.get("mode") or "", "total_runs": a.get("total_runs"), "last_run_at": a.get("last_run_at")}
+            for a in dash.get("agents", [])]
+
+
+@server.tool()
+async def ask_agent(agent_id: str, question: str = "") -> dict:
+    """Use one of your agents and get its answer (for example the golf stats agent or the
+    Oilers agent). Leave the question empty for a report agent's regular update.
+
+    Args:
+        agent_id: From list_agents.
+        question: What to ask it.
+    """
+    result = await _api("POST", f"/runs/{agent_id}/ask", json={"question": question or None})
+    return {"answer": result.get("answer"), "error": result.get("error"),
+            "charts": [o.get("url") for o in result.get("outputs") or []], "cost_usd_estimate": result.get("cost_usd")}
 
 
 @server.tool()

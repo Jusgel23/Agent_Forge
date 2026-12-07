@@ -19,7 +19,9 @@ import httpx
 from langgraph.graph import *
 from psycopg.rows import *
 
+from app.agentcfg import *
 from app.allowlist import *
+from app.integrations import secrets_for_code
 from app.config import *
 from app.db import *
 from app.files import *
@@ -29,13 +31,14 @@ from app.registry import *
 from app.workflow import *
 
 __all__ = ["RUN_COMMAND", "start_execution", "execution_state", "egress_hosts", "new_egress_token",
-           "drop_egress_token", "sandbox_run", "trace_cost"]
+           "drop_egress_token", "sandbox_run", "trace_cost", "live_progress", "stop_runs", "get_output"]
 
 RUN_COMMAND = "run main()"
 ASK_COMMAND = "ask"
 _running: dict = {}      # run_id -> (start time, revision, question), for executions in progress
 _tasks: set = set()
 _egress_tokens: dict = {}   # one-time token -> hosts this run may reach (the URLs in its code)
+_live: dict = {}            # run_id -> {run_key: started_at}: sandbox runs in progress (live progress, Stop)
 
 
 def egress_hosts(token: str) -> list[str] | None:
@@ -58,24 +61,93 @@ def drop_egress_token(token: str) -> None:
 
 async def sandbox_run(run_id, code: str, question: str | None, inputs: dict | None, token: str) -> dict:
     """Run main(), or ask(question), in the sandbox with the build's documents and the given
-    form inputs. Returns the sandbox's result (exit_code, stdout, stderr, duration_ms, trace)."""
+    form inputs. Returns the sandbox's result (exit_code, stdout, stderr, duration_ms, trace).
+    Uses the agent's model (Fast / Balanced / Best, or automatic) and refuses to start when the
+    agent has reached its monthly budget."""
+    blocked = await budget_block(run_id)
+    if blocked:
+        return {"exit_code": None, "stdout": "", "stderr": blocked, "duration_ms": 0, "budget_blocked": True}
+    model = (await resolve_model(run_id, await build_state(run_id)))["model"]
+    run_key = secrets.token_hex(12)
+    _live.setdefault(str(run_id), {})[run_key] = datetime.datetime.now(datetime.timezone.utc)
     try:
         async with httpx.AsyncClient(timeout=None, proxy=settings.sandbox_proxy) as client:   # sandbox enforces its own limit
             response = await client.post(f"{settings.sandbox_url}/run", json={
                 "code": code,
                 "question": question,
                 "inputs": inputs or None,
-                "agent_model": settings.agent_model,
+                "agent_model": model,
                 "api_key": settings.agent_run_api_key or settings.anthropic_api_key,
                 "egress_token": token,
-                "files": files_payload(await run_files(run_id)),   # the build's uploaded documents
+                "run_key": run_key,
+                "secrets": await secrets_for_code(code),   # only the keys this code names
+                "files": await _payload(run_id),   # the build's uploaded documents (+ PDF search indexes)
             })
             response.raise_for_status()
-            return response.json()
+            result = response.json()
+        result["outputs"] = await _store_outputs(run_id, result.get("outputs") or [])
+        return result
     except Exception as exc:
         await log_error("sandbox.run", exc)
         return {"exit_code": None, "stdout": "", "stderr": f"Could not run in the sandbox: {exc!r}",
                 "duration_ms": None}
+    finally:
+        _live.get(str(run_id), {}).pop(run_key, None)
+
+
+async def _payload(run_id) -> list[dict]:
+    files = await run_files(run_id)
+    await ensure_indexes(files)
+    return files_payload(files)
+
+
+async def _store_outputs(run_id, outputs: list) -> list[dict]:
+    """Save the charts/images a run drew; returns [{id, name, mime}] (served at /outputs/<id>)."""
+    import base64
+    import uuid
+    saved = []
+    async with pool.connection() as conn:
+        for out in outputs:
+            output_id = uuid.uuid4()
+            await conn.execute("INSERT INTO files.outputs (id, run_id, name, mime, data) VALUES (%s, %s, %s, %s, %s)",
+                               (output_id, run_id, out["name"][:200], out["mime"], base64.b64decode(out["data_b64"])))
+            saved.append({"id": str(output_id), "name": out["name"][:200], "mime": out["mime"],
+                          "size": len(out["data_b64"]) * 3 // 4})
+    return saved
+
+
+async def get_output(output_id) -> dict | None:
+    async with pool.connection() as conn:
+        cursor = conn.cursor(row_factory=dict_row)
+        await cursor.execute("SELECT name, mime, data FROM files.outputs WHERE id = %s", (output_id,))
+        return await cursor.fetchone()
+
+
+async def live_progress(run_id, since: dict | None = None) -> dict:
+    """What the agent is doing right now, for each of this agent's runs in progress."""
+    keys = list(_live.get(str(run_id), {}))
+    runs = []
+    async with httpx.AsyncClient(timeout=10, proxy=settings.sandbox_proxy) as client:
+        for key in keys:
+            offset = (since or {}).get(key, 0)
+            try:
+                data = (await client.get(f"{settings.sandbox_url}/progress/{key}?since={offset}")).json()
+            except Exception:
+                continue
+            runs.append({"run_key": key, "started_at": _live.get(str(run_id), {}).get(key), **data})
+    return {"running": bool(keys), "runs": runs}
+
+
+async def stop_runs(run_id) -> int:
+    """Stop every sandbox run of this agent that's in progress. Returns how many were stopped."""
+    stopped = 0
+    async with httpx.AsyncClient(timeout=10, proxy=settings.sandbox_proxy) as client:
+        for key in list(_live.get(str(run_id), {})):
+            try:
+                stopped += bool((await client.post(f"{settings.sandbox_url}/stop/{key}")).json().get("stopped"))
+            except Exception:
+                pass
+    return stopped
 
 
 def _command(revision: int, question: str | None) -> str:
@@ -120,7 +192,7 @@ async def tryit_record(state: TryItState):
     await log_sandbox_result(command=_command(state.get("revision", 0), state.get("question")),
                              exit_code=result["exit_code"], stdout=result["stdout"], stderr=result["stderr"],
                              duration_ms=result["duration_ms"], trace=trace, cost_usd=cost,
-                             inputs=state.get("inputs"))
+                             inputs=state.get("inputs"), outputs=result.get("outputs"))
     return {"cost_usd": cost}
 
 
@@ -191,7 +263,7 @@ async def execution_state(run_id) -> dict | None:
     async with pool.connection() as conn:
         cursor = conn.cursor(row_factory=dict_row)
         await cursor.execute(
-            """SELECT command, created_at, exit_code, stdout, stderr, duration_ms, trace, inputs,
+            """SELECT command, created_at, exit_code, stdout, stderr, duration_ms, trace, inputs, outputs,
                       cost_usd::float8 AS cost_usd FROM logs.sandbox_results
                WHERE run_id = %s AND (command LIKE %s OR command LIKE %s) ORDER BY id DESC LIMIT 1""",
             (run_id, f"{RUN_COMMAND}%", f"{ASK_COMMAND} (%"))

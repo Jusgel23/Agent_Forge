@@ -7,7 +7,7 @@ import { BarChart3, Table2 } from "lucide-react";
 import { Card } from "../ui.jsx";
 
 // Series colors, validated (dataviz validator) against the dark card surface.
-export const SERIES = { a: "#8b5cf6", b: "#0fa89a" };
+export const SERIES = { a: "#0a84ff", b: "#a1a1a6" };
 
 export function useWidth() {
   const ref = useRef(null);
@@ -30,6 +30,16 @@ export function niceTicks(max, count = 4) {
   const ticks = [];
   for (let v = 0; v <= top + step / 2; v += step) ticks.push(+v.toFixed(10));
   return { ticks, top };
+}
+
+// Drop the empty days before the first one with data (keeping at least `min` days), so a
+// chart of a few days' use isn't mostly blank. `range` is the words for the summary line.
+export function trimDays(daily, has, min = 7) {
+  const first = daily.findIndex(has);
+  const start = first < 0 ? Math.max(0, daily.length - min) : Math.min(first, Math.max(0, daily.length - min));
+  const days = daily.slice(start);
+  const range = start > 0 && days.length ? `since ${dayLabel(days[0].day)}` : `last ${daily.length} days`;
+  return { days, range };
 }
 
 export const dayLabel = (day) =>

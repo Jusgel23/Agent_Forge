@@ -8,8 +8,13 @@ import {
 import { toast } from "sonner";
 import { api } from "../api.js";
 import Answer from "../Answer.jsx";
+import LiveProgress from "../live.jsx";
+import Outputs from "../Outputs.jsx";
 import { ACCEPT, FileChip } from "../Files.jsx";
 import RunTrace from "../RunTrace.jsx";
+import { RemoveFileButton } from "./Danger.jsx";
+import { RateButtons } from "./Rating.jsx";
+import { AddTestButton } from "./tests.jsx";
 import { duration, timeAgo } from "../shared.jsx";
 import { money } from "../ui.jsx";
 
@@ -38,7 +43,7 @@ export default function DataTab({ runId, run }) {
       <div className="empty-tab data-empty">
         <p><strong>Give it data, and questions to answer every time it changes.</strong></p>
         <p className="muted small">Attach spreadsheets or PDFs, then save the questions you'd ask each time you upload a new version.</p>
-        <button onClick={() => setStarted(true)}><Plus />Add data or a routine</button>
+        <button className="edit-only" onClick={() => setStarted(true)}><Plus />Add data or a routine</button>
       </div>
     );
   }
@@ -47,12 +52,20 @@ export default function DataTab({ runId, run }) {
     <div className="data-tab">
       <FilesSection runId={runId} files={files} onRoutineStarted={loadReports} />
       <QuestionsSection runId={runId} savedSteps={savedSteps} running={anyRunning} onStarted={loadReports} />
-      <ReportsSection reports={reports} />
+      <ReportsSection runId={runId} reports={reports} />
     </div>
   );
 }
 
-export function FilesSection({ runId, files, onRoutineStarted }) {
+export function FilesSection({ runId, files: allFiles, onRoutineStarted }) {
+  // Hide removed files at once; the live update catches up after.
+  const [removed, setRemoved] = useState([]);
+  const [removeWarnings, setRemoveWarnings] = useState([]);
+  const files = allFiles.filter((f) => !removed.includes(f.file_id));
+  const onRemoved = (file, res) => {
+    setRemoved((list) => [...list, file.file_id]);
+    setRemoveWarnings(res.warnings ?? []);
+  };
   const input = useRef(null);
   const depth = useRef(0);
   const [dragging, setDragging] = useState(false);
@@ -102,22 +115,23 @@ export function FilesSection({ runId, files, onRoutineStarted }) {
     <section className={`data-section files-block ${dragging ? "dragging" : ""}`} {...drag}>
       <div className="data-head">
         <h4>Files</h4>
-        <button className="small-btn" disabled={busy} onClick={() => input.current?.click()}>
+        <button className="small-btn edit-only" disabled={busy} onClick={() => input.current?.click()}>
           {busy ? <Loader2 className="spin" /> : <FilePlus />}{busy ? "Adding…" : "Add files"}
         </button>
         <input ref={input} type="file" hidden multiple accept={ACCEPT} onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
       </div>
       {files.length === 0 && <p className="muted small">No files yet. Add PDF, CSV or XLSX files, or drop them here.</p>}
       <div className="file-rows">
-        {files.map((f) => <FileRow key={f.file_id} runId={runId} file={f} onRoutineStarted={onRoutineStarted} />)}
+        {files.map((f) => <FileRow key={f.file_id} runId={runId} file={f} onRoutineStarted={onRoutineStarted} onRemoved={onRemoved} />)}
       </div>
+      {removeWarnings.map((w, i) => <div key={`rw${i}`} className="warn-line small"><AlertTriangle />{w}</div>)}
       {result && <AddResult runId={runId} result={result} />}
       {dragging && <div className="drop-overlay"><FilePlus />Drop to add these files</div>}
     </section>
   );
 }
 
-function FileRow({ runId, file, onRoutineStarted }) {
+function FileRow({ runId, file, onRoutineStarted, onRemoved }) {
   const input = useRef(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
@@ -142,10 +156,11 @@ function FileRow({ runId, file, onRoutineStarted }) {
     <div className="file-row">
       <div className="file-row-main">
         <FileChip item={{ file }} />
-        <button className="small-btn" disabled={busy} onClick={() => input.current?.click()} title={`Replace ${file.filename} with a newer copy`}>
+        <button className="small-btn edit-only" disabled={busy} onClick={() => input.current?.click()} title={`Replace ${file.filename} with a newer copy`}>
           {busy ? <Loader2 className="spin" /> : <Upload />}{busy ? "Uploading…" : "Upload new version"}
         </button>
         <input ref={input} type="file" hidden accept={EXT[file.kind] ?? ""} onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ""; }} />
+        <span className="edit-only"><RemoveFileButton runId={runId} file={file} onRemoved={onRemoved} /></span>
       </div>
       {result && (result.changes?.length > 0 || result.warnings?.length > 0 || result.routine_run_id) && (
         <div className="file-row-result small">
@@ -186,7 +201,7 @@ function AddResult({ runId, result }) {
           <span><AlertTriangle className="warn-icon" />This agent won't read the new files yet.</span>
           {asked
             ? <span className="running-line"><Loader2 className="spin" />Building a version that reads all files…</span>
-            : <button className="small-btn" disabled={busy} onClick={ask} title={result.suggested_feedback}>Ask it to read all files</button>}
+            : <button className="small-btn edit-only" disabled={busy} onClick={ask} title={result.suggested_feedback}>Ask it to read all files</button>}
         </div>
       )}
       {result.routine_run_id && <div className="running-line"><Loader2 className="spin" />Running your questions…</div>}
@@ -251,7 +266,7 @@ function QuestionsSection({ runId, savedSteps, running, onStarted }) {
             <span className="routine-n">{i + 1}</span>
             <input className="question" value={step} onChange={(e) => update(i, e.target.value)}
                    placeholder={`e.g. “${EXAMPLES[i % EXAMPLES.length]}”`} aria-label={`Question ${i + 1}`} />
-            <span className="step-tools">
+            <span className="step-tools edit-only">
               <button className="icon-btn" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up" title="Move up"><ArrowUp /></button>
               <button className="icon-btn" disabled={i === steps.length - 1} onClick={() => move(i, 1)} aria-label="Move down" title="Move down"><ArrowDown /></button>
               <button className="icon-btn" onClick={() => remove(i)} aria-label="Remove" title="Remove"><Trash2 /></button>
@@ -259,7 +274,7 @@ function QuestionsSection({ runId, savedSteps, running, onStarted }) {
           </li>
         ))}
       </ol>
-      <div className="data-actions">
+      <div className="data-actions edit-only">
         <button className="link add-q" disabled={steps.length >= MAX_STEPS} onClick={() => setSteps((l) => [...l, ""])}>
           <Plus />Add question{steps.length >= MAX_STEPS ? ` (max ${MAX_STEPS})` : ""}
         </button>
@@ -287,25 +302,25 @@ function summaryOf(answer = "") {
   return line.replace(/^#+\s*/, "").replace(/[*_`]/g, "").replace(/^[-•]\s*/, "");
 }
 
-function ReportsSection({ reports }) {
+function ReportsSection({ runId, reports }) {
   if (reports == null) return <section className="data-section"><span className="skeleton" style={{ height: 48 }} /></section>;
   if (!reports.length) return null;
   const [latest, ...older] = reports;
   return (
     <section className="data-section">
       <div className="data-head"><h4>Latest report</h4></div>
-      <Report report={latest} />
+      <Report runId={runId} report={latest} />
       {older.length > 0 && (
         <details className="older-reports">
           <summary className="small muted">{older.length} earlier report{older.length === 1 ? "" : "s"}</summary>
-          {older.map((r) => <Report key={r.id} report={r} />)}
+          {older.map((r) => <Report key={r.id} runId={runId} report={r} />)}
         </details>
       )}
     </section>
   );
 }
 
-function Report({ report }) {
+function Report({ runId, report }) {
   const running = report.status === "running";
   const warnings = (report.file_versions ?? []).flatMap((v) => v.warnings ?? []);
   const changes = (report.file_versions ?? []).flatMap((v) => v.changes ?? []);
@@ -320,14 +335,16 @@ function Report({ report }) {
       </div>
       {changes.length > 0 && <div className="faint small">{changes.join("; ")}</div>}
       {warnings.map((w, i) => <div key={i} className="warn-line small"><AlertTriangle />{w}</div>)}
+      {running && <LiveProgress runId={runId} label="Answering your questions" since={report.created_at} className="routine-live" />}
       <ol className="report-steps">
-        {report.steps.map((step, i) => <StepResult key={i} n={i + 1} step={step} result={report.results?.[i]} running={running} />)}
+        {report.steps.map((step, i) => <StepResult key={i} n={i + 1} step={step} result={report.results?.[i]} running={running}
+                                                     runId={runId} rateId={`${report.id}:${i}`} revision={report.revision} />)}
       </ol>
     </div>
   );
 }
 
-function StepResult({ n, step, result, running }) {
+function StepResult({ n, step, result, running, runId, rateId, revision }) {
   const [open, setOpen] = useState(false);
   if (!result) {
     return (
@@ -351,6 +368,13 @@ function StepResult({ n, step, result, running }) {
       {open && (
         <div className="step-line-body">
           {result.ok ? <Answer text={result.answer} className="plain" /> : <pre className="log-pre error-text">{result.error || "This question failed."}</pre>}
+          <Outputs outputs={result.outputs} />
+          {result.ok && (
+            <div className="quiet-actions">
+              <RateButtons runId={runId} source="routine" sourceId={rateId} question={result.step || step} answer={result.answer} revision={revision} />
+              <span className="edit-only"><AddTestButton runId={runId} question={result.step || step} /></span>
+            </div>
+          )}
           {result.trace?.length > 0 && <RunTrace trace={result.trace} costUsd={result.cost_usd} label="How it got this answer" defaultOpen={false} />}
         </div>
       )}

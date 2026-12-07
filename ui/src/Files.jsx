@@ -65,15 +65,17 @@ function cleanError(message = "Upload failed", filename) {
   return text.replace(/^\w/, (c) => c.toUpperCase());
 }
 
-export function AttachButton({ onFiles, disabled }) {
+// `accept` narrows the picker (a template that needs a spreadsheet); `highlight` draws a
+// soft ring and a label so it's clear a file is needed.
+export function AttachButton({ onFiles, disabled, accept = ACCEPT, highlight = null }) {
   const input = useRef(null);
   return (
     <>
-      <button type="button" className="attach-btn" onClick={() => input.current?.click()} disabled={disabled}
-              title="Attach PDF, CSV or XLSX files (up to 20 MB each)">
-        <Paperclip />Attach files
+      <button type="button" className={`attach-btn ${highlight ? "attention" : ""}`} onClick={() => input.current?.click()} disabled={disabled}
+              title={highlight ?? "Attach PDF, CSV or XLSX files (up to 20 MB each)"}>
+        <Paperclip />{highlight ?? "Attach files"}
       </button>
-      <input ref={input} type="file" accept={ACCEPT} multiple hidden
+      <input ref={input} type="file" accept={accept} multiple hidden
              onChange={(e) => { onFiles(e.target.files); e.target.value = ""; }} />
     </>
   );

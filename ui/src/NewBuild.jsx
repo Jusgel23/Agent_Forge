@@ -1,16 +1,12 @@
 // Starting a build: the big input box (also used on Home) and the full Build page.
 
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, Brain, Code2, FlaskConical, Lock, Paperclip, Sparkles, UserCheck } from "lucide-react";
+import { BookOpen, Brain, Code2, Eye, FlaskConical, Lock, Paperclip, Sparkles, UserCheck } from "lucide-react";
 import { api } from "./api.js";
-import { AttachButton, FileList, PRIVACY_NOTE, useAttachments } from "./Files.jsx";
-import { IconChip } from "./ui.jsx";
-
-const EXAMPLES = [
-  { label: "Weather and umbrella check", text: "An agent that takes a city name and tells me today's weather there, and whether I need an umbrella." },
-  { label: "Summarize a Wikipedia article", text: "An agent that summarizes a Wikipedia article in three bullet points." },
-  { label: "Next game for my team", text: "An agent that tells me when the Edmonton Oilers play next, against whom, and how their last game went." },
-];
+import { useCanEdit } from "./auth.jsx";
+import { ACCEPT, AttachButton, FileList, PRIVACY_NOTE, useAttachments } from "./Files.jsx";
+import Templates from "./Templates.jsx";
+import { IconChip, PageHeader } from "./ui.jsx";
 
 const STEPS = [
   { icon: Brain, tone: "teal", title: "Remembers", text: "Starts from what your other agents already learned" },
@@ -27,8 +23,30 @@ const FILE_EXAMPLES = {
 
 const hasFiles = (e) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
 
-export function BuildBox({ onStarted, autoFocus = false }) {
+// "csv,.xlsx" -> "a CSV or XLSX file"
+function filesLabel(accepts = "") {
+  const kinds = accepts.split(",").map((a) => a.replace(".", "").trim().toUpperCase()).filter(Boolean);
+  if (!kinds.length) return "Attach your files";
+  return `Attach a ${kinds.length > 1 ? `${kinds.slice(0, -1).join(", ")} or ${kinds[kinds.length - 1]}` : kinds[0]} file`;
+}
+
+// Viewers can use agents but not build them.
+function ViewerNote() {
+  return (
+    <div className="build-box viewer-note">
+      <p className="calm-banner"><Eye aria-hidden="true" />You can use the agents here, but your role can't build new ones. Ask an admin if you need to.</p>
+    </div>
+  );
+}
+
+export function BuildBox(props) {
+  return useCanEdit() ? <BuildBoxInner {...props} /> : <ViewerNote />;
+}
+
+function BuildBoxInner({ onStarted, autoFocus = false, compact = false }) {
   const [description, setDescription] = useState("");
+  const [template, setTemplate] = useState(null);
+  const textRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [dragging, setDragging] = useState(false);
@@ -75,18 +93,48 @@ export function BuildBox({ onStarted, autoFocus = false }) {
   const kinds = new Set(attachments.ready.map((f) => f.kind));
   const examples = attachments.items.length
     ? [kinds.has("csv") || kinds.has("xlsx") ? FILE_EXAMPLES.table : null, kinds.has("pdf") ? FILE_EXAMPLES.pdf : null].filter(Boolean)
-    : EXAMPLES;
+    : [];
+  // A template fills the box with a broad sentence that has [blanks]; the first blank is
+  // selected so you type over it, and Tab jumps to the next one. One that needs files points at Attach.
+  const selectBlank = (el, from = 0) => {
+    const match = /\[[^\]]*\]/.exec(el.value.slice(from));
+    if (!match) return false;
+    el.setSelectionRange(from + match.index, from + match.index + match[0].length);
+    return true;
+  };
+  const pick = (t) => {
+    setDescription(t.prompt);
+    setTemplate(t);
+    requestAnimationFrame(() => {
+      const el = textRef.current;
+      if (!el) return;
+      el.focus();
+      if (!selectBlank(el)) el.setSelectionRange(t.prompt.length, t.prompt.length);
+    });
+  };
+  const onBlankTab = (e) => {
+    if (e.key !== "Tab" || e.shiftKey || !/\[[^\]]*\]/.test(e.currentTarget.value)) return false;
+    const el = e.currentTarget;
+    if (selectBlank(el, el.selectionEnd) || selectBlank(el, 0)) {
+      e.preventDefault();
+      return true;
+    }
+    return false;
+  };
+  const needFiles = template?.needs_files && !attachments.items.some((it) => it.status !== "error");
 
   return (
     <div className="build-box">
       <div className={`hero-input ${dragging ? "dragging" : ""}`} {...drag}>
-        <textarea rows={3} value={description} autoFocus={autoFocus} onChange={(e) => setDescription(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && ready && start()}
+        <textarea ref={textRef} rows={compact ? 2 : 3} value={description} autoFocus={autoFocus}
+                  onChange={(e) => { setDescription(e.target.value); if (!e.target.value.trim()) setTemplate(null); }}
+                  onKeyDown={(e) => { if (onBlankTab(e)) return; if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && ready) start(); }}
                   placeholder={attachments.items.length ? "What should it do with these files?" : "An agent that…"}
                   aria-label="Describe the agent you want" />
         <FileList items={attachments.items} onRemove={attachments.remove} />
         <div className="hero-input-bar">
-          <AttachButton onFiles={attachments.add} disabled={busy} />
+          <AttachButton onFiles={attachments.add} disabled={busy} accept={needFiles ? template.accepts || ACCEPT : ACCEPT}
+                        highlight={needFiles ? filesLabel(template.accepts) : null} />
           <span className="faint tiny hint">
             {attachments.uploading ? "Uploading…" : description.trim().length >= 5 ? "Ctrl+Enter to start" : "Say what it should do, in your own words."}
           </span>
@@ -106,6 +154,7 @@ export function BuildBox({ onStarted, autoFocus = false }) {
         </div>
       )}
       <p className="privacy-note"><Lock aria-hidden="true" />{PRIVACY_NOTE}</p>
+      <Templates onPick={pick} active={template?.id} collapsed={compact} />
     </div>
   );
 }
@@ -113,12 +162,8 @@ export function BuildBox({ onStarted, autoFocus = false }) {
 export default function NewBuild({ onStarted }) {
   return (
     <section className="page new-build">
-      <div className="hero-glow" aria-hidden="true" />
-      <h1 className="hero-title">Describe it. <span className="gradient-text">Forge it.</span></h1>
-      <p className="muted hero-sub">
-        Tell Agent Forge what you need. It builds the agent, tests it, then lets you try it before you say it's done.
-        The first version usually takes about a minute.
-      </p>
+      <PageHeader title="Describe it. Forge it."
+                  subtitle="Tell Agent Forge what you need. It builds the agent, tests it, then lets you try it before you say it's done. The first version usually takes about a minute." />
       <BuildBox onStarted={onStarted} autoFocus />
       <div className="how">
         {STEPS.map((s, i) => (

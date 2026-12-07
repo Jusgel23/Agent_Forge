@@ -20,7 +20,8 @@ from psycopg.types.json import *
 
 from app.db import *
 
-__all__ = ["ALLOWED_KINDS", "MAX_FILE_BYTES", "save_upload", "replace_file", "add_files", "reads_all_files", "compare_profiles", "get_files",
+__all__ = ["ALLOWED_KINDS", "MAX_FILE_BYTES", "ensure_indexes", "save_upload", "replace_file", "add_files", "reads_all_files",
+           "remove_file", "purge_unused_files", "compare_profiles", "get_files",
            "attach_files", "run_files", "files_payload", "files_text", "file_path"]
 
 UPLOADS_DIR = os.getenv("UPLOADS_DIR", "/srv/uploads")
@@ -101,6 +102,11 @@ async def save_upload(filename: str, data: bytes) -> dict:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
         f.write(data)
+    if kind == "pdf" and prof.get("has_text"):
+        try:
+            prof["chunks"] = await build_index(path)   # for forge_docs.search_documents in the sandbox
+        except Exception as exc:
+            print(f"[files] couldn't index {name}: {exc!r}", flush=True)
     async with pool.connection() as conn:
         await conn.execute(
             """INSERT INTO files.uploads (file_id, filename, kind, size_bytes, sha256, profile)
@@ -138,12 +144,61 @@ async def run_files(run_id) -> list[dict]:
 
 
 def files_payload(files: list[dict]) -> list[dict]:
-    """The files' bytes, for the sandbox (it writes them into AGENT_FILES_DIR)."""
+    """The files' bytes, for the sandbox (it writes them into AGENT_FILES_DIR), plus each PDF's
+    search index (<name>.forge-index.json) when it has one."""
     out = []
     for f in files:
-        with open(file_path(f["file_id"], f["filename"]), "rb") as fh:
-            out.append({"name": f["filename"], "data_b64": base64.b64encode(fh.read()).decode()})
+        path = file_path(f["file_id"], f["filename"])
+        for p, name in ((path, f["filename"]), (path + INDEX_SUFFIX, f["filename"] + INDEX_SUFFIX)):
+            if os.path.exists(p):
+                with open(p, "rb") as fh:
+                    out.append({"name": name, "data_b64": base64.b64encode(fh.read()).decode()})
     return out
+
+
+# ---------- big-document search index (used by forge_docs in the sandbox) ----------
+
+INDEX_SUFFIX = ".forge-index.json"
+CHUNK_CHARS, OVERLAP = 900, 150   # must match sandbox/forge_docs.py
+
+
+def _chunk_pages(pages: list[str]) -> list[dict]:
+    chunks = []
+    for number, text in enumerate(pages, start=1):
+        text = " ".join((text or "").split())
+        start = 0
+        while start < len(text):
+            piece = text[start:start + CHUNK_CHARS]
+            if piece.strip():
+                chunks.append({"page": number, "text": piece})
+            start += CHUNK_CHARS - OVERLAP
+    return chunks
+
+
+async def build_index(path: str) -> int:
+    """Page-aware chunks of a PDF and their embeddings, written next to it. Returns the chunk count."""
+    import json as _json
+    from pypdf import PdfReader
+    from app.embeddings import embed_documents
+    pages = [(page.extract_text() or "") for page in PdfReader(path).pages]
+    chunks = _chunk_pages(pages)
+    vectors = await embed_documents([c["text"] for c in chunks]) if chunks else []
+    for chunk, vector in zip(chunks, vectors):
+        chunk["vector"] = [round(float(x), 5) for x in vector]
+    with open(path + INDEX_SUFFIX, "w", encoding="utf-8") as fh:
+        _json.dump({"model": "nomic-ai/nomic-embed-text-v1.5-Q", "pages": pages, "chunks": chunks}, fh)
+    return len(chunks)
+
+
+async def ensure_indexes(files: list[dict]) -> None:
+    """Index any PDF that doesn't have a search index yet (older uploads)."""
+    for f in files:
+        path = file_path(f["file_id"], f["filename"])
+        if f.get("kind") == "pdf" and os.path.exists(path) and not os.path.exists(path + INDEX_SUFFIX):
+            try:
+                await build_index(path)
+            except Exception as exc:   # a scanned or broken PDF: agents fall back to reading pages
+                print(f"[files] couldn't index {f['filename']}: {exc!r}", flush=True)
 
 
 def files_text(files: list[dict]) -> str:
@@ -281,3 +336,45 @@ async def add_files(run_id, uploads: list[tuple[str, bytes]], code: str | None) 
         if f["kind"] != "pdf" and not f["same_layout_as"]:
             warnings.append(f"{f['filename']} has different columns from the existing files; the agent may need changes to use it.")
     return {"files": added, "errors": errors, "warnings": warnings, "suggested_feedback": suggested}
+
+
+# ---------- removing ----------
+
+async def purge_unused_files(file_ids: list) -> int:
+    """Delete stored files (and their older versions) that no build uses any more, from the
+    database and the uploads volume. Returns how many were deleted."""
+    import shutil
+    deleted = 0
+    async with pool.connection() as conn:
+        cursor = conn.cursor(row_factory=dict_row)
+        await cursor.execute(
+            """WITH RECURSIVE chain AS (
+                   SELECT file_id, replaces FROM files.uploads WHERE file_id = ANY(%s::uuid[])
+                   UNION SELECT u.file_id, u.replaces FROM files.uploads u JOIN chain c ON u.file_id = c.replaces)
+               SELECT file_id::text FROM chain c
+               WHERE NOT EXISTS (SELECT 1 FROM files.run_files r WHERE r.file_id = c.file_id)""",
+            ([str(i) for i in file_ids],))
+        unused = [r["file_id"] for r in await cursor.fetchall()]
+        for file_id in unused:
+            await conn.execute("UPDATE files.uploads SET replaces = NULL WHERE replaces = %s", (file_id,))
+            await conn.execute("DELETE FROM files.uploads WHERE file_id = %s", (file_id,))
+            shutil.rmtree(os.path.join(UPLOADS_DIR, file_id), ignore_errors=True)
+            deleted += 1
+    return deleted
+
+
+async def remove_file(run_id, file_id, code: str | None) -> dict:
+    """Detach a file from a build, and delete it if nothing else uses it. Warns when the agent's
+    code opens that file by name (it will fail until a file with that name is added again)."""
+    current = {f["file_id"]: f for f in await run_files(run_id)}
+    f = current.get(str(file_id))
+    if f is None:
+        raise ValueError("that file isn't attached to this agent")
+    async with pool.connection() as conn:
+        await conn.execute("DELETE FROM files.run_files WHERE run_id = %s AND file_id = %s", (run_id, f["file_id"]))
+    await purge_unused_files([f["file_id"]])
+    warnings = []
+    if code and f["filename"] in code and not reads_all_files(code):
+        warnings.append(f"This agent opens {f['filename']} by name, so it will fail until you add a file with that "
+                        "name again, or ask for changes.")
+    return {"removed": f["filename"], "warnings": warnings, "files_left": len(current) - 1}

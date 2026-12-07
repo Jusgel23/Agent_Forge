@@ -144,14 +144,15 @@ async def log_tool_call(*, agent: str, tool: str, args=None, result=None, latenc
 
 
 async def log_sandbox_result(*, command: str, exit_code, stdout: str, stderr: str, duration_ms,
-                             trace=None, cost_usd=None, inputs=None) -> None:
+                             trace=None, cost_usd=None, inputs=None, outputs=None) -> None:
     await _write(
-        """INSERT INTO logs.sandbox_results (run_id, command, exit_code, stdout, stderr, duration_ms, trace, cost_usd, inputs)
+        """INSERT INTO logs.sandbox_results (run_id, command, exit_code, stdout, stderr, duration_ms, trace, cost_usd,
+                                             inputs, outputs)
            VALUES (%(run_id)s, %(command)s, %(exit_code)s, %(stdout)s, %(stderr)s, %(duration_ms)s,
-                   %(trace)s, %(cost_usd)s, %(inputs)s)""",
+                   %(trace)s, %(cost_usd)s, %(inputs)s, %(outputs)s)""",
         {"run_id": current_run_id.get(), "command": command, "exit_code": exit_code,
          "stdout": stdout, "stderr": stderr, "duration_ms": duration_ms,
-         "trace": _json(trace), "cost_usd": cost_usd, "inputs": _json(inputs)},
+         "trace": _json(trace), "cost_usd": cost_usd, "inputs": _json(inputs), "outputs": _json(outputs or None)},
     )
 
 
@@ -174,12 +175,13 @@ async def log_error(source: str, exc: BaseException) -> None:
     )
 
 
-async def get_run(run_id) -> dict | None:
-    """The run row plus its full timeline, for the GET /runs/{id} endpoint."""
+async def get_run(run_id, include_deleted: bool = False) -> dict | None:
+    """The run row plus its full timeline, for the GET /runs/{id} endpoint. Deleted agents count
+    as not found unless include_deleted."""
     async with pool.connection() as conn:
         cursor = conn.cursor(row_factory=dict_row)
         run = await (await cursor.execute("SELECT * FROM logs.runs WHERE run_id = %s", (run_id,))).fetchone()
-        if run is None:
+        if run is None or (run.get("deleted_at") and not include_deleted):
             return None
         timeline = await (await cursor.execute(
             "SELECT at, kind, summary FROM logs.timeline WHERE run_id = %s ORDER BY at", (run_id,)
@@ -210,7 +212,7 @@ async def get_run(run_id) -> dict | None:
 
 async def run_ids_with_status(status: str) -> list:
     async with pool.connection() as conn:
-        cursor = await conn.execute("SELECT run_id FROM logs.runs WHERE status = %s", (status,))
+        cursor = await conn.execute("SELECT run_id FROM logs.runs WHERE status = %s AND deleted_at IS NULL", (status,))
         return [row[0] for row in await cursor.fetchall()]
 
 
@@ -218,10 +220,14 @@ async def list_runs(limit: int = 50) -> list[dict]:
     async with pool.connection() as conn:
         cursor = conn.cursor(row_factory=dict_row)
         await cursor.execute(
-            """SELECT run_id, status, description, started_at, finished_at FROM logs.runs
-               ORDER BY started_at DESC LIMIT %s""", (limit,)
+            """SELECT run_id, status, name, description, started_at, finished_at FROM logs.runs
+               WHERE deleted_at IS NULL ORDER BY started_at DESC LIMIT %s""", (limit,)
         )
-        return await cursor.fetchall()
+        rows = await cursor.fetchall()
+    from app.naming import display_name
+    for r in rows:
+        r["display_name"] = display_name(r["name"], r["description"])
+    return rows
 
 
 # What the log viewer shows for one run. Big columns (model prompts) are left out here
